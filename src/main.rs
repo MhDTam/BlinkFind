@@ -6,6 +6,7 @@ mod clipboard;
 mod config;
 mod content_search;
 mod daemon;
+mod demo;
 mod i18n;
 mod index;
 mod platform;
@@ -29,6 +30,7 @@ struct CliArgs {
     open_path: Option<String>,
     force_full: Option<bool>,
     start_rebuild: bool,
+    demo_mode: bool,
 }
 
 fn parse_cli() -> CliArgs {
@@ -39,6 +41,7 @@ fn parse_cli() -> CliArgs {
         open_path: None,
         force_full: None,
         start_rebuild: false,
+        demo_mode: false,
     };
     let mut i = 1;
     while i < args.len() {
@@ -53,6 +56,10 @@ fn parse_cli() -> CliArgs {
             }
             "--rebuild" => {
                 out.start_rebuild = true;
+                i += 1;
+            }
+            "--demo" => {
+                out.demo_mode = true;
                 i += 1;
             }
             "--mode" if i + 1 < args.len() => {
@@ -107,12 +114,18 @@ fn main() -> eframe::Result<()> {
     }
 
     // Ensure the lightweight background tray/hotkey daemon is running whenever UI launches
-    daemon::ensure_daemon_running();
-    let managed_by_daemon = cli.is_ui || daemon::is_daemon_running();
+    if !cli.demo_mode {
+        daemon::ensure_daemon_running();
+    }
+    let managed_by_daemon = cli.demo_mode || cli.is_ui || daemon::is_daemon_running();
 
-    let _single_instance = match platform::acquire_single_instance(cli.open_path.as_deref()) {
-        Some(guard) => guard,
-        None => return Ok(()),
+    let _single_instance = if cli.demo_mode {
+        None
+    } else {
+        match platform::acquire_single_instance(cli.open_path.as_deref()) {
+            Some(guard) => Some(guard),
+            None => return Ok(()),
+        }
     };
 
     let cfg = AppConfig::load();
@@ -154,6 +167,7 @@ fn main() -> eframe::Result<()> {
     let open_path = cli.open_path;
     let force_full = cli.force_full;
     let start_rebuild = cli.start_rebuild;
+    let demo_mode = cli.demo_mode;
     eframe::run_native(
         "BlinkFind",
         options,
@@ -164,6 +178,7 @@ fn main() -> eframe::Result<()> {
                 managed_by_daemon,
                 force_full,
                 start_rebuild,
+                demo_mode,
             )))
         }),
     )

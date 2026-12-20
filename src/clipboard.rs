@@ -113,6 +113,14 @@ impl ClipboardHistory {
         }
     }
 
+    pub fn new_static(initial: Vec<ClipEntry>) -> Self {
+        Self {
+            entries: Arc::new(Mutex::new(initial)),
+            enabled: Arc::new(AtomicBool::new(false)),
+            stop: Arc::new(AtomicBool::new(true)),
+        }
+    }
+
     pub fn set_enabled(&self, on: bool) {
         self.enabled.store(on, Ordering::Relaxed);
     }

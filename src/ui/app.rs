@@ -115,6 +115,7 @@ pub struct BlinkFindApp {
     dup_scanner: DuplicateScanner,
     dup_result: Option<DuplicateScanResult>,
     clipboard_history: ClipboardHistory,
+    demo_mode: bool,
     clipboard_filter: String,
     settings_search: String,
     settings_tab: SettingsTab,
@@ -212,31 +213,47 @@ impl BlinkFindApp {
         managed_by_daemon: bool,
         force_full: Option<bool>,
         start_rebuild: bool,
+        demo_mode: bool,
     ) -> Self {
         install_system_fonts(&cc.egui_ctx);
-        let config = AppConfig::load();
+        let mut config = AppConfig::load();
         apply_glacial_style(&cc.egui_ctx, config.theme, config.glass_opacity);
+
+        let demo = if demo_mode {
+            Some(crate::demo::build_demo_dataset())
+        } else {
+            None
+        };
 
         let catalog = Arc::new(build_catalog());
         let mut indexer = IndexController::new();
-        if start_rebuild {
-            indexer.rebuild(config.clone());
-        } else {
-            indexer.start_initial_load(config.clone());
+        if !demo_mode {
+            if start_rebuild {
+                indexer.rebuild(config.clone());
+            } else {
+                indexer.start_initial_load(config.clone());
+            }
         }
 
         let searcher = SearchWorker::new();
         let mut semantic = SemanticController::new();
-        if config.enable_local_doc_index {
+        if !demo_mode && config.enable_local_doc_index {
             semantic.start_sync(config.clone());
         }
         let thumbs = ThumbnailCache::new(96);
-        let clipboard_history = ClipboardHistory::start(config.enable_clipboard_history);
+        let clipboard_history = if let Some(ref d) = demo {
+            ClipboardHistory::new_static(d.clipboard.clone())
+        } else {
+            ClipboardHistory::start(config.enable_clipboard_history)
+        };
         let dup_scanner = DuplicateScanner::new();
         let updater = UpdaterController::new();
-        if config.auto_check_updates && !is_msix_packaged() {
+        if !demo_mode && config.auto_check_updates && !is_msix_packaged() {
             // Delay check 4s so cold startup stays instant (~97 ms)
             updater.check_in_background(4);
+        }
+        if let Some(ref d) = demo {
+            config.recent_queries = d.recent_queries.clone();
         }
 
         // When running under the lightweight resident daemon, the daemon owns the tray icon & global hotkey!
@@ -281,7 +298,7 @@ impl BlinkFindApp {
         let needs_search = !initial_query.is_empty();
         let hotkey_input = config.hotkey_label.clone();
 
-        Self {
+        let mut app = Self {
             config,
             is_full_mode,
             is_maximized: false,
@@ -293,23 +310,24 @@ impl BlinkFindApp {
             cleaner_view_started_at: -10.0,
             cleaner_largest_cat: 0,
             cleaner_largest_drive: None,
-            largest_files: Vec::new(),
-            cleaner_folder_cache: HashMap::new(),
+            largest_files: demo.as_ref().map(|d| d.largest_files.clone()).unwrap_or_default(),
+            cleaner_folder_cache: demo.as_ref().map(|d| d.folder_cache.clone()).unwrap_or_default(),
             folder_sizes: Vec::new(),
-            cleaner_drive_summaries: Vec::new(),
+            cleaner_drive_summaries: demo.as_ref().map(|d| d.drive_summaries.clone()).unwrap_or_default(),
             cleaner_selected_drive: None,
             cleaner_confirm_trash: None,
-            dup_min_size_bytes: 1024 * 1024, // Default 1 MB = 10x-30x faster scan!
+            dup_min_size_bytes: if demo_mode { 100 * 1024 * 1024 } else { 1024 * 1024 },
             dup_drive_filter: None,
-            dup_skip_system: true, // Default ON: skips Windows/Program Files/Steam/DCS before disk I/O = 5x-20x faster!
+            dup_skip_system: true,
             dup_category_filter: 0,
             dup_sort_mode: 0,
-            dup_expanded_hashes: HashSet::new(),
+            dup_expanded_hashes: demo.as_ref().map(|d| d.dup_expanded.clone()).unwrap_or_default(),
             dup_full_hashes: HashSet::new(),
             dup_confirm_bulk: None,
             dup_scanner,
-            dup_result: None,
+            dup_result: demo.as_ref().map(|d| d.dup_result.clone()),
             clipboard_history,
+            demo_mode,
             clipboard_filter: String::new(),
             settings_search: String::new(),
             settings_tab: SettingsTab::All,
@@ -380,7 +398,15 @@ impl BlinkFindApp {
             active_hotkey,
             hotkey_id,
             tray,
+        };
+        if let Some(d) = demo {
+            app.store = d.store;
+            app.drives = d.drives;
+            app.kind_counts = d.kind_counts;
+            app.indexing = false;
+            app.status_text = "Ready".into();
         }
+        app
     }
 
     fn apply_new_hotkey(&mut self, spec: &str) {
@@ -615,6 +641,9 @@ impl BlinkFindApp {
     fn poll_background(&mut self, ctx: &egui::Context) {
         let mut got_index = false;
         while let Ok(upd) = self.indexer.rx.try_recv() {
+            if self.demo_mode {
+                continue;
+            }
             self.store = upd.store;
             self.largest_files.clear();
             self.cleaner_drive_summaries.clear();
@@ -858,6 +887,14 @@ impl BlinkFindApp {
         self.active_overlay = ActiveOverlay::Cleaner;
         self.cleaner_tab = tab;
         self.cleaner_confirm_trash = None;
+        if self.demo_mode {
+            if tab == CleanerTab::Folders {
+                if let Some(d) = self.cleaner_selected_drive.clone() {
+                    self.folder_sizes = self.cleaner_folder_cache.get(&d).cloned().unwrap_or_default();
+                }
+            }
+            return;
+        }
         if self.largest_files.is_empty() {
             self.largest_files = find_largest_files(&self.store, 250);
         }
@@ -4845,12 +4882,17 @@ impl BlinkFindApp {
             .live_count
             .load(std::sync::atomic::Ordering::Relaxed)
             .max(self.store.len());
+        let shown_total = if self.demo_mode {
+            self.kind_counts.iter().sum::<usize>()
+        } else {
+            self.store.len()
+        };
         let raw_status = if let Some((ref msg, _)) = self.toast_message {
             msg.clone()
         } else if self.indexing {
             if rtl { format!("جاري الفهرسة • {} ملف", compact_count(live_n)) } else { format!("Indexing • {} files", compact_count(live_n)) }
         } else if self.query.trim().is_empty() && self.scope == SearchScope::All && self.drive_filter.is_none() {
-            if rtl { format!("{} ملف مفهرس", compact_count(self.store.len())) } else { format!("{} files indexed", compact_count(self.store.len())) }
+            if rtl { format!("{} ملف مفهرس", compact_count(shown_total)) } else { format!("{} files indexed", compact_count(shown_total)) }
         } else if self.is_full_mode {
             if rtl { format!("{} نتيجة • {}", self.total_matches, self.index_mode.badge()) } else { format!("{} results  •  {}", self.total_matches, self.index_mode.badge()) }
         } else if rtl {
