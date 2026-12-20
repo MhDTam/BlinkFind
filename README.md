@@ -10,6 +10,11 @@
 [![Rust](https://img.shields.io/badge/Built%20with-Rust-orange.svg)](https://www.rust-lang.org/)
 [![Platform: Windows](https://img.shields.io/badge/Platform-Windows%2010%2F11-2563EB.svg)](#build-from-source-windows)
 [![Release](https://img.shields.io/github/v/release/MhDTam/BlinkFind?label=Release)](https://github.com/MhDTam/BlinkFind/releases/latest)
+[![Microsoft Store](https://img.shields.io/badge/Microsoft%20Store-Get%20it%20on%20Windows-0078D4?logo=windows&logoColor=white)](https://apps.microsoft.com/detail/9NRJ1TFG5KCX)
+
+<br />
+
+<a href="https://apps.microsoft.com/detail/9NRJ1TFG5KCX"><strong>Get on the Microsoft Store</strong></a> · <a href="https://github.com/MhDTam/BlinkFind/releases/latest"><strong>GitHub Releases (Portable + Auto-Update)</strong></a>
 
 <br />
 
