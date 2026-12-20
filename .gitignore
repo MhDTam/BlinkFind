@@ -1,0 +1,24 @@
+# Rust build artifacts
+/target/
+*.res
+*.pdb
+
+# MSIX / Store signing & packages (never commit secrets or binaries)
+*.msix
+*.msixbundle
+*.appx
+*.pfx
+*.cer
+*.pvk
+/packaging/msix/staging/
+/dist/
+
+# Logs & local runtime IPC
+*.log
+crash.log
+pending_open_path.txt
+
+# Raw/temporary local files
+/scratch/
+.DS_Store
+Thumbs.db
