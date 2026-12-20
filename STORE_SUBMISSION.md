@@ -8,32 +8,35 @@
 ## 2. Build the Store-Ready MSIX Package
 ```powershell
 .\packaging\msix\build_msix.ps1 `
-  -Version "1.0.0.0" `
+  -Version "1.0.1.0" `
   -IdentityName "YOUR_PARTNER_CENTER_NAME" `
   -Publisher "CN=YOUR_PARTNER_CENTER_GUID" `
   -PublisherDisplayName "YOUR_DISPLAY_NAME"
 ```
-This outputs `dist/BlinkFind-1.0.0.0-x64.msix`. (Microsoft Store signs the package automatically during certification, so no paid code-signing certificate is required to upload!)
+This outputs `dist/BlinkFind-1.0.1.0-x64.msix`. (Microsoft Store signs the package automatically during certification, so no paid code-signing certificate is required to upload!)
 
 ### Local Sideload Test (Optional)
 Create a temporary self-signed certificate and pass `-PfxPath` to test installation locally before uploading.
 
 ## 3. Required `runFullTrust` Justification (Copy & Paste)
-> BlinkFind is a native Win32 desktop file search and storage cleaner utility for Windows. It requires `runFullTrust` to index user-selected local drives/folders for fast offline search, read file metadata, extract text excerpts from local documents when enabled, move user-confirmed files to the Windows Recycle Bin, and register a global hotkey and system tray icon. BlinkFind makes zero network requests and collects no personal data.
+> BlinkFind is a native Win32 desktop file search and storage cleaner utility for Windows. It requires `runFullTrust` to index user-selected local drives/folders for fast offline search, read file metadata, extract text excerpts from local documents when enabled, move user-confirmed files to the Windows Recycle Bin, and register a global hotkey and system tray icon. Microsoft Store (MSIX) builds make zero network requests, automatically disable out-of-store update checks via `GetCurrentPackageFullName`, collect no personal data, and receive updates exclusively through the Microsoft Store.
 
 ## 4. Partner Center Fields Checklist
 - **Category:** Utilities & tools → File managers
 - **Privacy Policy URL:** `https://github.com/MhDTam/BlinkFind/blob/main/PRIVACY.md`
 - **Support / Website URL:** `https://github.com/MhDTam/BlinkFind`
 - **Age Rating:** Complete the IARC questionnaire (no user-generated content, no violence, no network/chat — rated **3+ / Everyone**).
-- **Store Listing Icons & Screenshots:**
-  - `packaging/msix/Assets/StoreListing_300x300.png` (`300x300`)
-  - Capture 3–5 clean screenshots (`1366x768` or `1920x1080`):
-    1. Mini Search (Light)
-    2. Full Search + Live Preview (Light)
-    3. Storage Cleaner → Duplicates (Light)
-    4. Storage Cleaner → Folder Sizes (Light & Dark)
-    5. Settings (Arabic RTL)
+- **Store Listing Icons & Screenshots (`1920x1080` RGB PNGs generated in `dist/store-screenshots/`):**
+  - `packaging/msix/Assets/StoreListing_300x300.png` (`300x300` store tile icon)
+  - `dist/store-screenshots/01-full-search-light.png` (`1920x1080`)
+  - `dist/store-screenshots/02-full-search-dark.png` (`1920x1080`)
+  - `dist/store-screenshots/03-mini-search-light.png` (`1920x1080`)
+  - `dist/store-screenshots/04-cleaner-largest.png` (`1920x1080`)
+  - `dist/store-screenshots/05-cleaner-folders.png` (`1920x1080`)
+  - `dist/store-screenshots/06-cleaner-duplicates.png` (`1920x1080`)
+  - `dist/store-screenshots/07-settings-en-dark.png` (`1920x1080`)
+  - `dist/store-screenshots/08-settings-ar-dark.png` (`1920x1080`)
+  - All screenshots use clean synthetic `--demo` data with zero personal information.
 
 ## 5. Store Listing Copy (Ready to Paste)
 

@@ -1,5 +1,5 @@
 param(
-    [string]$Version = "1.0.0.0",
+    [string]$Version = "1.0.1.0",
     [string]$IdentityName = "MhDTam.BlinkFind",
     [string]$Publisher = "CN=REPLACE-WITH-PARTNER-CENTER-PUBLISHER-ID",
     [string]$PublisherDisplayName = "MhDTam",
@@ -39,9 +39,9 @@ Copy-Item (Join-Path $msixDir "Assets\*.png") (Join-Path $stageDir "Assets\")
 $manifest = Get-Content (Join-Path $msixDir "AppxManifest.xml") -Raw
 $manifest = $manifest -replace 'Name="MhDTam\.BlinkFind"', "Name=`"$IdentityName`""
 $manifest = $manifest -replace 'Publisher="CN=REPLACE-WITH-PARTNER-CENTER-PUBLISHER-ID"', "Publisher=`"$Publisher`""
-$manifest = $manifest -replace 'Version="1\.0\.0\.0"', "Version=`"$Version`""
+$manifest = $manifest -replace 'Version="1\.0\.[0-9]+\.0"', "Version=`"$Version`""
 $manifest = $manifest -replace '<PublisherDisplayName>MhDTam</PublisherDisplayName>', "<PublisherDisplayName>$PublisherDisplayName</PublisherDisplayName>"
-Set-Content -Path (Join-Path $stageDir "AppxManifest.xml") -Value $manifest -Encoding UTF8
+[System.IO.File]::WriteAllText((Join-Path $stageDir "AppxManifest.xml"), $manifest, [System.Text.UTF8Encoding]::new($false))
 
 $outMsix = Join-Path $distDir "BlinkFind-$Version-x64.msix"
 if (Test-Path $outMsix) { Remove-Item -Force $outMsix }
