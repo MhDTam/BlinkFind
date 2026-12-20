@@ -21,12 +21,13 @@ use crate::semantic::SemanticController;
 use crate::thumbnails::{read_media_metadata, read_text_preview, MediaMetadata, ThumbnailCache};
 use crate::updater::{is_msix_packaged, UpdateStatus, UpdaterController, CURRENT_VERSION};
 use crate::ui::theme::{
-    apply_glacial_style, bold_font, ease_out_cubic, install_system_fonts, lerp_color, medium_font,
-    paint_cyan_pill_glow, paint_file_badge, paint_glacial_prism_frame, paint_icon_catalog,
-    paint_icon_close, paint_icon_expand, paint_icon_gear, paint_icon_grid, paint_icon_list,
-    paint_icon_star, paint_keycap, paint_radar_pupil_logo, paint_search_magnifier,
-    paint_win_control, smooth_damp, soft_toggle_switch, GlacialPalette, SpringState,
-    SHADOW_MARGIN,
+    apply_glacial_style, bold_font, ease_out_cubic, glass_slider_dir, install_system_fonts,
+    lerp_color, medium_font, paint_cyan_pill_glow, paint_file_badge, paint_glacial_prism_frame,
+    paint_icon_appearance, paint_icon_catalog, paint_icon_close, paint_icon_database,
+    paint_icon_expand, paint_icon_gear, paint_icon_grid, paint_icon_list, paint_icon_search_nav,
+    paint_icon_sliders, paint_icon_star, paint_icon_system, paint_keycap, paint_radar_pupil_logo,
+    paint_search_magnifier, paint_win_control, smooth_damp, soft_toggle_switch_dir,
+    GlacialPalette, SpringState, SHADOW_MARGIN,
 };
 use crate::{APP_ICON_ICO_BYTES, APP_ICON_PNG_BYTES};
 use eframe::egui;
@@ -1109,6 +1110,8 @@ impl BlinkFindApp {
     }
 
     fn ui_header(&mut self, ui: &mut Ui, ctx: &egui::Context, pal: &GlacialPalette) {
+        let lang = self.config.lang;
+        let rtl = lang == AppLang::Ar;
         let header_height = 44.0;
         let (rect, resp) = ui.allocate_exact_size(
             vec2(ui.available_width(), header_height),
@@ -1121,28 +1124,43 @@ impl BlinkFindApp {
             self.toggle_maximize_or_expand(ctx);
         }
 
-        // Razor-sharp vector Radar Pupil mark (#09), zero bitmap downsampling aliasing at any DPI.
-        let logo_center = pos2(rect.min.x + 17.0, rect.center().y);
-        paint_radar_pupil_logo(ui.painter(), logo_center, 31.0, pal.is_light);
+        // Mirror logo & wordmark to right edge in Arabic RTL
+        if rtl {
+            let logo_center = pos2(rect.max.x - 17.0, rect.center().y);
+            paint_radar_pupil_logo(ui.painter(), logo_center, 31.0, pal.is_light);
+            ui.painter().text(
+                pos2(rect.max.x - 42.0, rect.center().y),
+                egui::Align2::RIGHT_CENTER,
+                "BlinkFind",
+                bold_font(16.5),
+                pal.text_strong,
+            );
+        } else {
+            let logo_center = pos2(rect.min.x + 17.0, rect.center().y);
+            paint_radar_pupil_logo(ui.painter(), logo_center, 31.0, pal.is_light);
+            ui.painter().text(
+                pos2(rect.min.x + 42.0, rect.center().y),
+                egui::Align2::LEFT_CENTER,
+                "BlinkFind",
+                bold_font(16.5),
+                pal.text_strong,
+            );
+        }
 
-        // Quiet single-line wordmark.
-        ui.painter().text(
-            pos2(rect.min.x + 42.0, rect.center().y),
-            egui::Align2::LEFT_CENTER,
-            "BlinkFind",
-            bold_font(16.5),
-            pal.text_strong,
-        );
-
-        let controls_w = if self.is_full_mode { 424.0 } else { 108.0 };
-        let controls_rect = Rect::from_min_max(
-            pos2(rect.max.x - controls_w, rect.min.y),
-            pos2(rect.max.x, rect.max.y),
-        );
+        let controls_w = if self.is_full_mode { 440.0 } else { 108.0 };
+        let controls_rect = if rtl {
+            Rect::from_min_max(rect.min, pos2(rect.min.x + controls_w, rect.max.y))
+        } else {
+            Rect::from_min_max(pos2(rect.max.x - controls_w, rect.min.y), rect.max)
+        };
         let mut child_ui = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(controls_rect)
-                .layout(Layout::right_to_left(Align::Center)),
+                .layout(if rtl {
+                    Layout::left_to_right(Align::Center)
+                } else {
+                    Layout::right_to_left(Align::Center)
+                }),
         );
 
         let (close_r, close_resp) = child_ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
@@ -1153,7 +1171,10 @@ impl BlinkFindApp {
             3,
             lerp_color(pal.text_muted, pal.text_strong, close_hov),
         );
-        if close_resp.on_hover_text("Hide to Tray (Esc)").clicked() {
+        if close_resp
+            .on_hover_text(t(lang, "إخفاء إلى شريط المهام (Esc)", "Hide to Tray (Esc)").as_ref())
+            .clicked()
+        {
             if self.managed_by_daemon {
                 let _ = self.config.save();
                 ctx.send_viewport_cmd(ViewportCommand::Close);
@@ -1171,16 +1192,14 @@ impl BlinkFindApp {
             if self.is_maximized { 2 } else { 1 },
             lerp_color(pal.text_muted, pal.text_strong, max_hov),
         );
-        if max_resp
-            .on_hover_text(if !self.is_full_mode {
-                "Expand to Full Mode (Ctrl+E)"
-            } else if self.is_maximized {
-                "Restore Window"
-            } else {
-                "Maximize"
-            })
-            .clicked()
-        {
+        let max_tip = if !self.is_full_mode {
+            t(lang, "توسيع للوضع الكامل (Ctrl+E)", "Expand to Full Mode (Ctrl+E)")
+        } else if self.is_maximized {
+            t(lang, "استعادة حجم النافذة", "Restore Window")
+        } else {
+            t(lang, "تكبير النافذة", "Maximize")
+        };
+        if max_resp.on_hover_text(max_tip.as_ref()).clicked() {
             self.toggle_maximize_or_expand(ctx);
         }
 
@@ -1192,13 +1211,15 @@ impl BlinkFindApp {
             0,
             lerp_color(pal.text_muted, pal.text_strong, min_hov),
         );
-        if min_resp.on_hover_text("Minimize").clicked() {
+        if min_resp
+            .on_hover_text(t(lang, "تصغير النافذة", "Minimize").as_ref())
+            .clicked()
+        {
             ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
         }
 
         if self.is_full_mode {
-            let lang = self.config.lang;
-            child_ui.add_space(8.0);
+            child_ui.add_space(10.0);
             let is_set = self.active_overlay == ActiveOverlay::Settings;
             let set_lbl = if is_set {
                 t(lang, "رجوع", "Back").into_owned()
@@ -1221,7 +1242,7 @@ impl BlinkFindApp {
                     Color32::TRANSPARENT
                 })
                 .stroke(Stroke::new(
-                    1.0_f32,
+                    0.9_f32,
                     if is_set {
                         pal.border_bright
                     } else {
@@ -1257,7 +1278,7 @@ impl BlinkFindApp {
                         Color32::TRANSPARENT
                     })
                     .stroke(Stroke::new(
-                        1.0_f32,
+                        0.9_f32,
                         if is_clip {
                             pal.border_bright
                         } else {
@@ -1267,7 +1288,7 @@ impl BlinkFindApp {
                     .corner_radius(CornerRadius::same(8))
                     .min_size(vec2(68.0, 28.0)),
                 )
-                .on_hover_text("Clipboard history (Ctrl+Shift+V)")
+                .on_hover_text(t(lang, "سجل الحافظة (Ctrl+Shift+V)", "Clipboard history (Ctrl+Shift+V)").as_ref())
                 .clicked()
             {
                 self.active_overlay = if is_clip {
@@ -1295,7 +1316,7 @@ impl BlinkFindApp {
                         Color32::TRANSPARENT
                     })
                     .stroke(Stroke::new(
-                        1.0_f32,
+                        0.9_f32,
                         if is_clean {
                             pal.border_bright
                         } else {
@@ -1305,7 +1326,14 @@ impl BlinkFindApp {
                     .corner_radius(CornerRadius::same(8))
                     .min_size(vec2(64.0, 28.0)),
                 )
-                .on_hover_text("Largest files and BLAKE3 duplicates")
+                .on_hover_text(
+                    t(
+                        lang,
+                        "أكبر الملفات والمجلدات والملفات المكررة",
+                        "Largest files, folder sizes, and BLAKE3 duplicates",
+                    )
+                    .as_ref(),
+                )
                 .clicked()
             {
                 if is_clean {
@@ -1326,7 +1354,7 @@ impl BlinkFindApp {
                     .corner_radius(CornerRadius::same(8))
                     .min_size(vec2(48.0, 28.0)),
                 )
-                .on_hover_text("Return to Mini Mode (Ctrl+E)")
+                .on_hover_text(t(lang, "العودة للوضع المصغّر (Ctrl+E)", "Return to Mini Mode (Ctrl+E)").as_ref())
                 .clicked()
             {
                 self.active_overlay = ActiveOverlay::None;
@@ -3316,7 +3344,7 @@ impl BlinkFindApp {
                             ui.centered_and_justified(|ui| {
                                 ui.label(
                                     RichText::new(
-                                        "Select any file, photo, video or setting to preview",
+                                        t(self.config.lang, "اختر أي ملف أو صورة أو فيديو أو إعداد للمعاينة", "Select any file, photo, video or setting to preview").as_ref(),
                                     )
                                     .size(12.5)
                                     .color(pal.text_muted),
@@ -3674,1578 +3702,1141 @@ impl BlinkFindApp {
         );
     }
 
-    /// Completely redesigned, integrated Glacial Ice Settings View (searchable + smooth toggles!).
+    /// Calm, drafting-glass two-column Settings workspace with full Arabic RTL mirroring.
     fn ui_integrated_settings(&mut self, ui: &mut Ui, ctx: &egui::Context, pal: &GlacialPalette) {
+        let lang = self.config.lang;
+        let rtl = lang == AppLang::Ar;
         let q = self.settings_search.trim().to_lowercase();
         let filtering = !q.is_empty();
         let matches = |keys: &str| !filtering || keys.to_lowercase().contains(&q);
-        let lang = self.config.lang;
 
-        // Top settings bar: Title + Live search (with clear button) + Done button
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(t(lang, "الإعدادات", "Settings").as_ref())
-                    .font(bold_font(17.0))
-                    .color(pal.text_strong),
-            );
-            ui.add_space(10.0);
+        let full_rect = ui.available_rect_before_wrap();
+        let two_col = full_rect.width() >= 700.0;
+        let sidebar_w = if two_col { 216.0_f32 } else { 0.0_f32 };
+        let gap_w = if two_col { 1.0_f32 } else { 0.0_f32 };
 
-            let search_w = (ui.available_width() - 88.0).max(140.0);
-            egui::Frame::NONE
-                .fill(pal.glass_search)
-                .stroke(Stroke::new(0.9_f32, pal.border_soft))
-                .corner_radius(CornerRadius::same(10))
-                .inner_margin(Margin::symmetric(10, 5))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        let clear_w = if filtering { 20.0 } else { 0.0 };
-                        let s_hint = t(lang, "ابحث في الإعدادات...", "Search settings...");
-                        ui.add_sized(
-                            vec2((search_w - clear_w - 6.0).max(80.0), 20.0),
-                            TextEdit::singleline(&mut self.settings_search)
-                                .frame(false)
-                                .font(FontId::proportional(13.0))
-                                .text_color(pal.text_strong)
-                                .hint_text(RichText::new(s_hint.as_ref()).color(pal.text_muted)),
-                        );
-                        if filtering
-                            && ui
-                                .add(
-                                    egui::Button::new(
-                                        RichText::new("×").size(14.0).color(pal.text_muted),
-                                    )
-                                    .frame(false),
-                                )
-                                .clicked()
-                        {
-                            self.settings_search.clear();
-                        }
-                    });
-                });
-
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui
-                    .add(
-                        egui::Button::new(
-                            RichText::new(t(lang, "تم", "Done").as_ref())
-                                .font(bold_font(12.0))
-                                .color(pal.ice_pill_text),
-                        )
-                        .fill(pal.ice_pill_bg)
-                        .corner_radius(CornerRadius::same(9))
-                        .min_size(vec2(62.0, 28.0)),
-                    )
-                    .clicked()
-                {
-                    self.active_overlay = ActiveOverlay::None;
-                    self.focus_search_box = true;
-                }
-            });
-        });
-
-        ui.add_space(8.0);
-
-        // Clean category segmented strip when not filtering by keyword
-        if !filtering {
-            let tabs: [(SettingsTab, &str, &str); 5] = [
-                (SettingsTab::All, "الكل", "All"),
-                (SettingsTab::Appearance, "المظهر", "Appearance"),
-                (SettingsTab::Search, "البحث", "Search"),
-                (SettingsTab::System, "النظام", "System"),
-                (SettingsTab::Index, "الفهرس", "Index"),
-            ];
-            let track_w = ui.available_width();
-            let slot_w = (track_w - 6.0) / (tabs.len() as f32);
-            let (track_rect, _) = ui.allocate_exact_size(vec2(track_w, 32.0), Sense::hover());
-            ui.painter()
-                .rect_filled(track_rect, CornerRadius::same(10), pal.glass_chip);
-            for (idx, (tab, ar, en)) in tabs.iter().enumerate() {
-                let r = Rect::from_min_size(
-                    pos2(
-                        track_rect.min.x + 3.0 + (idx as f32) * slot_w,
-                        track_rect.min.y + 3.0,
-                    ),
-                    vec2(slot_w, 26.0),
+        let (sidebar_rect, content_rect) = if two_col {
+            if rtl {
+                let s_rect = Rect::from_min_max(
+                    pos2(full_rect.max.x - sidebar_w, full_rect.min.y + 4.0),
+                    pos2(full_rect.max.x, full_rect.max.y),
                 );
-                let active = self.settings_tab == *tab;
-                let resp = ui.interact(r, ui.id().with(("set_tab", idx)), Sense::click());
+                let c_rect = Rect::from_min_max(
+                    pos2(full_rect.min.x, full_rect.min.y + 4.0),
+                    pos2(s_rect.min.x - gap_w - 16.0, full_rect.max.y),
+                );
+                ui.painter().line_segment(
+                    [pos2(s_rect.min.x - 8.0, full_rect.min.y + 8.0), pos2(s_rect.min.x - 8.0, full_rect.max.y - 4.0)],
+                    Stroke::new(0.8_f32, pal.divider),
+                );
+                (Some(s_rect), c_rect)
+            } else {
+                let s_rect = Rect::from_min_max(
+                    pos2(full_rect.min.x, full_rect.min.y + 4.0),
+                    pos2(full_rect.min.x + sidebar_w, full_rect.max.y),
+                );
+                let c_rect = Rect::from_min_max(
+                    pos2(s_rect.max.x + gap_w + 16.0, full_rect.min.y + 4.0),
+                    pos2(full_rect.max.x, full_rect.max.y),
+                );
+                ui.painter().line_segment(
+                    [pos2(s_rect.max.x + 8.0, full_rect.min.y + 8.0), pos2(s_rect.max.x + 8.0, full_rect.max.y - 4.0)],
+                    Stroke::new(0.8_f32, pal.divider),
+                );
+                (Some(s_rect), c_rect)
+            }
+        } else {
+            (None, full_rect)
+        };
+
+        // Reserve space in parent ui
+        ui.allocate_exact_size(full_rect.size(), Sense::hover());
+
+        let tabs: [(SettingsTab, &str, &str); 5] = [
+            (SettingsTab::All, "كل الإعدادات", "All settings"),
+            (SettingsTab::Appearance, "المظهر", "Appearance"),
+            (SettingsTab::Search, "البحث", "Search"),
+            (SettingsTab::System, "النظام", "System"),
+            (SettingsTab::Index, "الفهرس والتحديثات", "Index & updates"),
+        ];
+
+        // --- Sidebar (mirrors to RIGHT in Arabic RTL) ---
+        if let Some(s_rect) = sidebar_rect {
+            let mut s_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(s_rect)
+                    .layout(Layout::top_down(Align::Min)),
+            );
+            s_ui.add_space(4.0);
+            // Quiet sidebar search input
+            let s_inner = if rtl {
+                Rect::from_min_max(pos2(s_rect.min.x + 4.0, s_rect.min.y + 6.0), pos2(s_rect.max.x - 10.0, s_rect.min.y + 38.0))
+            } else {
+                Rect::from_min_max(pos2(s_rect.min.x + 2.0, s_rect.min.y + 6.0), pos2(s_rect.max.x - 12.0, s_rect.min.y + 38.0))
+            };
+            s_ui.painter().rect(
+                s_inner,
+                CornerRadius::same(8),
+                pal.glass_search,
+                Stroke::new(0.8_f32, pal.border_soft),
+                StrokeKind::Inside,
+            );
+            let icon_cx = if rtl { s_inner.max.x - 15.0 } else { s_inner.min.x + 15.0 };
+            paint_icon_search_nav(s_ui.painter(), pos2(icon_cx, s_inner.center().y), 5.4, pal.text_muted);
+
+            let input_rect = if rtl {
+                Rect::from_min_max(
+                    pos2(s_inner.min.x + if filtering { 24.0 } else { 8.0 }, s_inner.min.y + 5.0),
+                    pos2(s_inner.max.x - 28.0, s_inner.max.y - 5.0),
+                )
+            } else {
+                Rect::from_min_max(
+                    pos2(s_inner.min.x + 28.0, s_inner.min.y + 5.0),
+                    pos2(s_inner.max.x - if filtering { 24.0 } else { 8.0 }, s_inner.max.y - 5.0),
+                )
+            };
+            let mut input_ui = s_ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(input_rect)
+                    .layout(if rtl {
+                        Layout::right_to_left(Align::Center)
+                    } else {
+                        Layout::left_to_right(Align::Center)
+                    }),
+            );
+            let hint_txt = t(lang, "بحث الإعدادات", "Filter settings");
+            input_ui.add_sized(
+                input_rect.size(),
+                TextEdit::singleline(&mut self.settings_search)
+                    .frame(false)
+                    .horizontal_align(if rtl { Align::Max } else { Align::Min })
+                    .font(FontId::proportional(12.5))
+                    .text_color(pal.text_strong)
+                    .hint_text(RichText::new(hint_txt.as_ref()).color(pal.text_muted)),
+            );
+            if filtering {
+                let cx = if rtl { s_inner.min.x + 12.0 } else { s_inner.max.x - 12.0 };
+                let clr_r = Rect::from_center_size(pos2(cx, s_inner.center().y), vec2(18.0, 18.0));
+                let clr_resp = s_ui.interact(clr_r, s_ui.id().with("set_clr"), Sense::click());
+                paint_icon_close(
+                    s_ui.painter(),
+                    clr_r.center(),
+                    3.6,
+                    if clr_resp.hovered() { pal.text_strong } else { pal.text_muted },
+                );
+                if clr_resp.clicked() {
+                    self.settings_search.clear();
+                }
+            }
+
+            // Navigation items (4px rhythm, fixed 18px icon column, calm active surface + 2px accent bar)
+            let nav_top = s_inner.max.y + 16.0;
+            let row_h = 34.0_f32;
+            let row_gap = 4.0_f32;
+            let pad_l = if rtl { 4.0 } else { 2.0 };
+            let pad_r = if rtl { 10.0 } else { 12.0 };
+            for (idx, (tab, ar, en)) in tabs.iter().enumerate() {
+                let y = nav_top + (idx as f32) * (row_h + row_gap);
+                let rr = Rect::from_min_max(
+                    pos2(s_rect.min.x + pad_l, y),
+                    pos2(s_rect.max.x - pad_r, y + row_h),
+                );
+                let active = !filtering && self.settings_tab == *tab;
+                let resp = s_ui.interact(rr, s_ui.id().with(("set_nav", idx)), Sense::click());
                 if active {
-                    ui.painter()
-                        .rect_filled(r, CornerRadius::same(8), pal.glass_row_selected);
-                    ui.painter().rect_stroke(
-                        r,
+                    s_ui.painter().rect(
+                        rr,
                         CornerRadius::same(8),
+                        pal.glass_row_selected,
                         Stroke::new(0.8_f32, pal.border_soft),
                         StrokeKind::Inside,
                     );
-                } else if resp.hovered() {
-                    ui.painter().rect_filled(
-                        r,
-                        CornerRadius::same(8),
-                        Color32::from_rgba_unmultiplied(
-                            if pal.is_light { 15 } else { 255 },
-                            if pal.is_light { 23 } else { 255 },
-                            if pal.is_light { 42 } else { 255 },
-                            if pal.is_light { 10 } else { 14 },
-                        ),
+                    let bar_x = if rtl { rr.max.x - 1.5 } else { rr.min.x + 1.5 };
+                    s_ui.painter().rect_filled(
+                        Rect::from_center_size(pos2(bar_x, rr.center().y), vec2(2.5, 16.0)),
+                        CornerRadius::same(2),
+                        pal.ice_accent,
                     );
+                } else if resp.hovered() {
+                    let hov = Color32::from_rgba_unmultiplied(
+                        if pal.is_light { 15 } else { 255 },
+                        if pal.is_light { 23 } else { 255 },
+                        if pal.is_light { 42 } else { 255 },
+                        if pal.is_light { 9 } else { 12 },
+                    );
+                    s_ui.painter().rect_filled(rr, CornerRadius::same(8), hov);
                 }
+
+                let icon_col = if active { pal.ice_accent } else { pal.text_muted };
+                let icx = if rtl { rr.max.x - 18.0 } else { rr.min.x + 18.0 };
+                let icy = rr.center().y;
+                match tab {
+                    SettingsTab::All => paint_icon_sliders(s_ui.painter(), pos2(icx, icy), 6.2, icon_col),
+                    SettingsTab::Appearance => paint_icon_appearance(s_ui.painter(), pos2(icx, icy), 6.2, icon_col),
+                    SettingsTab::Search => paint_icon_search_nav(s_ui.painter(), pos2(icx, icy), 6.2, icon_col),
+                    SettingsTab::System => paint_icon_system(s_ui.painter(), pos2(icx, icy), 6.2, icon_col),
+                    SettingsTab::Index => paint_icon_database(s_ui.painter(), pos2(icx, icy), 6.2, icon_col),
+                }
+
                 let lbl = t(lang, ar, en);
-                ui.painter().text(
-                    r.center(),
-                    egui::Align2::CENTER_CENTER,
-                    lbl.as_ref(),
-                    if active {
-                        bold_font(12.0)
-                    } else {
-                        medium_font(12.0)
-                    },
-                    if active {
-                        pal.text_strong
-                    } else {
-                        pal.text_secondary
-                    },
+                let text_col = if active { pal.text_strong } else { pal.text_secondary };
+                let font = if active { medium_font(13.0) } else { FontId::proportional(13.0) };
+                if rtl {
+                    s_ui.painter().text(pos2(rr.max.x - 34.0, icy), egui::Align2::RIGHT_CENTER, lbl.as_ref(), font, text_col);
+                } else {
+                    s_ui.painter().text(pos2(rr.min.x + 34.0, icy), egui::Align2::LEFT_CENTER, lbl.as_ref(), font, text_col);
+                }
+
+                if resp.clicked() {
+                    self.settings_tab = *tab;
+                    self.settings_search.clear();
+                }
+            }
+
+            // Quiet version stamp at bottom of sidebar
+            let ver_y = s_rect.max.y - 22.0;
+            let ver_lbl = format!("BlinkFind v{}", CURRENT_VERSION);
+            let mode_lbl = if is_msix_packaged() {
+                t(lang, "متجر مايكروسوفت", "Microsoft Store")
+            } else {
+                t(lang, "إصدار محمول", "Portable build")
+            };
+            if rtl {
+                s_ui.painter().text(pos2(s_rect.max.x - 14.0, ver_y - 14.0), egui::Align2::RIGHT_CENTER, ver_lbl, FontId::monospace(10.5), pal.text_muted);
+                s_ui.painter().text(pos2(s_rect.max.x - 14.0, ver_y + 1.0), egui::Align2::RIGHT_CENTER, mode_lbl.as_ref(), FontId::proportional(10.5), pal.text_muted);
+            } else {
+                s_ui.painter().text(pos2(s_rect.min.x + 12.0, ver_y - 14.0), egui::Align2::LEFT_CENTER, ver_lbl, FontId::monospace(10.5), pal.text_muted);
+                s_ui.painter().text(pos2(s_rect.min.x + 12.0, ver_y + 1.0), egui::Align2::LEFT_CENTER, mode_lbl.as_ref(), FontId::proportional(10.5), pal.text_muted);
+            }
+        }
+
+        // --- Content Pane ---
+        let mut c_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(content_rect)
+                .layout(Layout::top_down(Align::Min)),
+        );
+
+        let cur_tab = self.settings_tab;
+        let heading = if filtering {
+            t(lang, "نتائج البحث في الإعدادات", "Search results")
+        } else {
+            match cur_tab {
+                SettingsTab::All => t(lang, "كل الإعدادات", "All settings"),
+                SettingsTab::Appearance => t(lang, "المظهر", "Appearance"),
+                SettingsTab::Search => t(lang, "البحث", "Search"),
+                SettingsTab::System => t(lang, "النظام", "System"),
+                SettingsTab::Index => t(lang, "الفهرس والتحديثات", "Index & updates"),
+            }
+        };
+        let subheading = if filtering {
+            None
+        } else {
+            Some(match cur_tab {
+                SettingsTab::All => t(lang, "تحكم بالمظهر والبحث والنظام والفهرس من مكان واحد", "Language, theme, search, system shortcuts, and indexing"),
+                SettingsTab::Appearance => t(lang, "اللغة والسمة وعتامة النافذة وطريقة العرض", "Language, theme, window opacity, and display options"),
+                SettingsTab::Search => t(lang, "مصادر البحث والحاسبة والحافظة وفهرسة المستندات محلياً", "Search scope, calculator, clipboard, and offline document index"),
+                SettingsTab::System => t(lang, "التشغيل التلقائي واختصار الظهور وتكامل المستكشف", "Startup, global hotkey, Explorer menu, and shortcuts"),
+                SettingsTab::Index => t(lang, "المسارات المفهرسة والاستثناءات وإصدار التطبيق", "Indexed folders, exclusions, cache, and updates"),
+            })
+        };
+
+        // Top section header (start = RIGHT in Arabic, end = LEFT in Arabic)
+        let hdr_h = if subheading.is_some() { 44.0 } else { 32.0 };
+        let (h_rect, _) = c_ui.allocate_exact_size(vec2(content_rect.width(), hdr_h), Sense::hover());
+        let done_w = 68.0_f32;
+        let card_span = (content_rect.width() - 14.0).clamp(260.0, 860.0);
+        let done_rect = if rtl {
+            Rect::from_min_size(pos2(h_rect.max.x - card_span - 14.0, h_rect.min.y + 4.0), vec2(done_w, 28.0))
+        } else {
+            Rect::from_min_size(pos2(h_rect.min.x + card_span - done_w, h_rect.min.y + 4.0), vec2(done_w, 28.0))
+        };
+        let done_resp = c_ui.interact(done_rect, c_ui.id().with("set_done_btn"), Sense::click());
+        let done_fill = if done_resp.hovered() {
+            pal.glass_row_selected
+        } else {
+            pal.glass_chip
+        };
+        c_ui.painter().rect(
+            done_rect,
+            CornerRadius::same(8),
+            done_fill,
+            Stroke::new(0.8_f32, if done_resp.hovered() { pal.border_bright } else { pal.border_soft }),
+            StrokeKind::Inside,
+        );
+        c_ui.painter().text(
+            done_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            t(lang, "تم", "Done").as_ref(),
+            medium_font(12.0),
+            pal.text_strong,
+        );
+        if done_resp.clicked() {
+            self.active_overlay = ActiveOverlay::None;
+            self.focus_search_box = true;
+        }
+
+        if rtl {
+            c_ui.painter().text(
+                pos2(h_rect.max.x - 14.0, h_rect.min.y + 13.0),
+                egui::Align2::RIGHT_CENTER,
+                heading.as_ref(),
+                medium_font(17.0),
+                pal.text_strong,
+            );
+            if let Some(sub) = &subheading {
+                c_ui.painter().text(
+                    pos2(h_rect.max.x - 14.0, h_rect.min.y + 33.0),
+                    egui::Align2::RIGHT_CENTER,
+                    sub.as_ref(),
+                    FontId::proportional(11.5),
+                    pal.text_muted,
                 );
+            }
+        } else {
+            c_ui.painter().text(
+                pos2(h_rect.min.x, h_rect.min.y + 13.0),
+                egui::Align2::LEFT_CENTER,
+                heading.as_ref(),
+                medium_font(17.0),
+                pal.text_strong,
+            );
+            if let Some(sub) = &subheading {
+                c_ui.painter().text(
+                    pos2(h_rect.min.x, h_rect.min.y + 33.0),
+                    egui::Align2::LEFT_CENTER,
+                    sub.as_ref(),
+                    FontId::proportional(11.5),
+                    pal.text_muted,
+                );
+            }
+        }
+
+        c_ui.add_space(10.0);
+
+        let show_tab = |tab: SettingsTab| filtering || cur_tab == SettingsTab::All || cur_tab == tab;
+        let mut changed = false;
+        let mut rendered_any_card = false;
+
+        // Compact mobile/narrow fallback tabs when window < 700px
+        if !two_col && !filtering {
+            let track_w = c_ui.available_width();
+            let slot_w = (track_w - 6.0) / (tabs.len() as f32);
+            let (track_rect, _) = c_ui.allocate_exact_size(vec2(track_w, 32.0), Sense::hover());
+            c_ui.painter().rect_filled(track_rect, CornerRadius::same(9), pal.glass_chip);
+            for (i, (tab, ar, en)) in tabs.iter().enumerate() {
+                let visual_idx = if rtl { tabs.len() - 1 - i } else { i };
+                let r = Rect::from_min_size(
+                    pos2(track_rect.min.x + 3.0 + (visual_idx as f32) * slot_w, track_rect.min.y + 3.0),
+                    vec2(slot_w, 26.0),
+                );
+                let active = self.settings_tab == *tab;
+                let resp = c_ui.interact(r, c_ui.id().with(("set_tab_sm", i)), Sense::click());
+                if active {
+                    c_ui.painter().rect(r, CornerRadius::same(7), pal.glass_row_selected, Stroke::new(0.8_f32, pal.border_soft), StrokeKind::Inside);
+                }
+                c_ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, t(lang, ar, en).as_ref(), if active { medium_font(11.5) } else { FontId::proportional(11.5) }, if active { pal.text_strong } else { pal.text_secondary });
                 if resp.clicked() {
                     self.settings_tab = *tab;
                 }
             }
-            ui.add_space(10.0);
+            c_ui.add_space(12.0);
         }
-
-        let cur_tab = self.settings_tab;
-        let show_tab =
-            |tab: SettingsTab| filtering || cur_tab == SettingsTab::All || cur_tab == tab;
-        let mut changed = false;
-        let mut rendered_any_card = false;
 
         ScrollArea::vertical()
             .id_salt("settings_integrated_scroll")
             .auto_shrink([false, false])
-            .show(ui, |ui| {
-                // Reserve crisp gutter for the vertical scrollbar so rounded card borders never touch/clip!
-                let inner_w = (ui.available_width() - 8.0).max(260.0);
-                ui.set_max_width(inner_w);
-                // Card 1: Appearance & Window
-                let k_lang = "language arabic english لغة عربي واجهة";
-                let k_theme = "theme light dark porcelain glacial style design ثيم مظهر سمة فاتح داكن";
-                let k_mini = "mini mode default startup window full وضع مصغر كامل نافذة";
-                let k_opacity = "glass opacity transparency blur شفافية زجاج وضوح";
-                let k_thumbs = "thumbnails images videos list مصغرات صور فيديو";
-                let k_preview = "preview inspector live full معاينة لوحة";
-                let k_reset_win = "reset window position center إعادة ضبط موضع النافذة";
-                let any_c1 = show_tab(SettingsTab::Appearance)
-                    && (matches(k_lang)
-                        || matches(k_theme)
-                        || matches(k_mini)
-                        || matches(k_opacity)
-                        || matches(k_thumbs)
-                        || matches(k_preview)
-                        || matches(k_reset_win));
+            .show(&mut c_ui, |ui| {
+                let inner_w = (ui.available_width() - 14.0).clamp(260.0, 860.0);
+                let offset_x = if rtl { (ui.available_width() - 14.0 - inner_w).max(0.0) } else { 0.0 };
+                ui.horizontal(|ui| {
+                    if offset_x > 1.0 {
+                        ui.add_space(offset_x);
+                    }
+                    ui.allocate_ui_with_layout(vec2(inner_w, ui.available_height()), Layout::top_down(Align::Min), |ui| {
+                        ui.set_min_width(inner_w);
+                        ui.set_max_width(inner_w);
 
-                if any_c1 {
-                    rendered_any_card = true;
-                    settings_card(
-                        ui,
-                        t(lang, "المظهر والنافذة", "Appearance & Window").as_ref(),
-                        pal,
-                        |ui| {
-                            let mut first = true;
-                            if matches(k_lang) {
-                                first = false;
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new(
-                                            t(lang, "لغة الواجهة", "Interface Language").as_ref(),
-                                        )
-                                        .size(13.0)
-                                        .color(pal.text_primary),
+                        // --- Section 1: Appearance & Window ---
+                        let k_lang = "language arabic english لغة عربي واجهة";
+                        let k_theme = "theme light dark porcelain glacial style design ثيم مظهر سمة فاتح داكن";
+                        let k_mini = "mini mode default startup window full وضع مصغر كامل نافذة";
+                        let k_opacity = "glass opacity transparency blur شفافية زجاج وضوح";
+                        let k_thumbs = "thumbnails images videos list مصغرات صور فيديو";
+                        let k_preview = "preview inspector live full معاينة لوحة";
+                        let k_reset_win = "reset window position center إعادة ضبط موضع النافذة";
+                        let any_c1 = show_tab(SettingsTab::Appearance)
+                            && (matches(k_lang) || matches(k_theme) || matches(k_mini) || matches(k_opacity) || matches(k_thumbs) || matches(k_preview) || matches(k_reset_win));
+
+                        if any_c1 {
+                            rendered_any_card = true;
+                            settings_section_card(ui, t(lang, "المظهر والنافذة", "Appearance & window").as_ref(), rtl, pal, |ui| {
+                                let mut first = true;
+                                if matches(k_lang) {
+                                    first = false;
+                                    let active_idx = if self.config.lang == AppLang::En { 0 } else { 1 };
+                                    if let Some(pick) = settings_segmented_row(
+                                        ui,
+                                        "set_lang_seg",
+                                        t(lang, "لغة الواجهة", "Interface language").as_ref(),
+                                        t(lang, "تنعكس اتجاهات الواجهة تلقائياً بين العربية والإنجليزية", "Automatically mirrors layout direction for Arabic").as_ref(),
+                                        &[("English", false), ("العربية", true)],
+                                        active_idx,
+                                        rtl,
+                                        pal,
+                                    ) {
+                                        let next_lang = if pick == 0 { AppLang::En } else { AppLang::Ar };
+                                        if self.config.lang != next_lang {
+                                            self.config.lang = next_lang;
+                                            self.anim_sort_init = false;
+                                            changed = true;
+                                        }
+                                    }
+                                }
+                                if matches(k_theme) {
+                                    if !first { settings_divider(ui, pal); }
+                                    first = false;
+                                    let active_idx = if self.config.theme == AppTheme::PorcelainLight { 0 } else { 1 };
+                                    let lbl_l = if rtl { "فاتح" } else { "Light" };
+                                    let lbl_d = if rtl { "داكن" } else { "Dark" };
+                                    if let Some(pick) = settings_segmented_row(
+                                        ui,
+                                        "set_theme_seg",
+                                        t(lang, "سمة التصميم", "Theme").as_ref(),
+                                        t(lang, "تطابق تام في التخطيط بين الوضع الفاتح والداكن", "Identical layout geometry across light and dark modes").as_ref(),
+                                        &[(lbl_l, rtl), (lbl_d, rtl)],
+                                        active_idx,
+                                        rtl,
+                                        pal,
+                                    ) {
+                                        let next_th = if pick == 0 { AppTheme::PorcelainLight } else { AppTheme::GlacialDark };
+                                        if self.config.theme != next_th {
+                                            self.config.theme = next_th;
+                                            self.anim_sort_init = false;
+                                            apply_glacial_style(ctx, self.config.theme, self.config.glass_opacity);
+                                            changed = true;
+                                        }
+                                    }
+                                }
+                                if matches(k_opacity) {
+                                    if !first { settings_divider(ui, pal); }
+                                    first = false;
+                                    let pct = format!("{:.0}%", self.config.glass_opacity * 100.0);
+                                    let op_changed = settings_row_with_control(
+                                        ui,
+                                        rtl,
+                                        t(lang, "عتامة النافذة", "Window opacity").as_ref(),
+                                        t(lang, "ارفع القيمة إلى 100% لإخفاء الخلفية تماماً", "Set to 100% for a completely solid surface").as_ref(),
+                                        pal,
+                                        200.0,
+                                        |ui| {
+                                            if rtl {
+                                                ui.label(RichText::new(&pct).monospace().size(12.0).color(pal.text_secondary));
+                                                ui.add_space(8.0);
+                                                glass_slider_dir(ui, &mut self.config.glass_opacity, 0.55..=1.00, 140.0, true, pal).changed()
+                                            } else {
+                                                let c = glass_slider_dir(ui, &mut self.config.glass_opacity, 0.55..=1.00, 140.0, false, pal).changed();
+                                                ui.add_space(8.0);
+                                                ui.label(RichText::new(&pct).monospace().size(12.0).color(pal.text_secondary));
+                                                c
+                                            }
+                                        },
                                     );
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        for lg in [AppLang::En, AppLang::Ar] {
-                                            let active = self.config.lang == lg;
-                                            if ui
-                                                .add(
-                                                    egui::Button::new(
-                                                        RichText::new(
-                                                            shape_rtl(lg.label()).as_ref(),
-                                                        )
-                                                        .font(if active {
-                                                            bold_font(11.5)
-                                                        } else {
-                                                            medium_font(11.5)
-                                                        })
-                                                        .color(if active {
-                                                            pal.ice_pill_text
-                                                        } else {
-                                                            pal.text_secondary
-                                                        }),
-                                                    )
-                                                    .fill(if active {
-                                                        pal.ice_pill_bg
-                                                    } else {
-                                                        pal.glass_chip
-                                                    })
-                                                    .corner_radius(CornerRadius::same(8))
-                                                    .min_size(vec2(64.0, 26.0)),
-                                                )
-                                                .clicked()
-                                            {
-                                                self.config.lang = lg;
-                                                self.anim_sort_init = false;
+                                    if op_changed {
+                                        apply_glacial_style(ctx, self.config.theme, self.config.glass_opacity);
+                                        changed = true;
+                                    }
+                                }
+                                if matches(k_mini) {
+                                    if !first { settings_divider(ui, pal); }
+                                    first = false;
+                                    changed |= toggle_row_dir(
+                                        ui,
+                                        rtl,
+                                        t(lang, "البدء بالوضع المصغّر", "Start in mini mode").as_ref(),
+                                        t(lang, "فتح نافذة بحث سريعة ومضغوطة عند التشغيل مع إمكانية التوسيع عبر Ctrl+E", "Launch compact floating finder; expand with Ctrl+E").as_ref(),
+                                        &mut self.config.start_in_mini_mode,
+                                        pal,
+                                    );
+                                }
+                                if matches(k_thumbs) {
+                                    if !first { settings_divider(ui, pal); }
+                                    first = false;
+                                    changed |= toggle_row_dir(
+                                        ui,
+                                        rtl,
+                                        t(lang, "مصغّرات الصور والفيديو", "Inline thumbnails").as_ref(),
+                                        t(lang, "عرض معاينة مصغّرة بجانب ملفات الوسائط في القائمة", "Show preview thumbnails next to media rows").as_ref(),
+                                        &mut self.config.show_thumbnails_in_list,
+                                        pal,
+                                    );
+                                }
+                                if matches(k_preview) {
+                                    if !first { settings_divider(ui, pal); }
+                                    first = false;
+                                    changed |= toggle_row_dir(
+                                        ui,
+                                        rtl,
+                                        t(lang, "لوحة المعاينة الجانبية", "Live preview panel").as_ref(),
+                                        t(lang, "إظهار تفاصيل الصور والمستندات والملفات النصية في الوضع الكامل", "Show media, document, and text inspector in full mode").as_ref(),
+                                        &mut self.config.show_preview_in_full,
+                                        pal,
+                                    );
+                                }
+                                if matches(k_reset_win) {
+                                    if !first { settings_divider(ui, pal); }
+                                    settings_row_with_control(
+                                        ui,
+                                        rtl,
+                                        t(lang, "موضع وحجم النافذة", "Window position & size").as_ref(),
+                                        t(lang, "إعادة الأبعاد والموقع إلى الوضع الافتراضي", "Restore default centered dimensions").as_ref(),
+                                        pal,
+                                        110.0,
+                                        |ui| {
+                                            if settings_action_btn(ui, t(lang, "إعادة ضبط", "Reset layout").as_ref(), false, pal).clicked() {
+                                                self.config.window_pos = None;
+                                                self.config.mini_size = None;
+                                                self.config.full_size = None;
                                                 changed = true;
-                                            }
-                                        }
-                                    });
-                                });
-                            }
-
-                            if matches(k_theme) {
-                                if !first {
-                                    settings_divider(ui, pal);
-                                }
-                                first = false;
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new(
-                                            t(lang, "سمة التصميم", "Theme").as_ref(),
-                                        )
-                                        .size(13.0)
-                                        .color(pal.text_primary),
-                                    );
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        for th in [AppTheme::GlacialDark, AppTheme::PorcelainLight] {
-                                            let active = self.config.theme == th;
-                                            let th_lbl = match (lang, th) {
-                                                (AppLang::Ar, AppTheme::PorcelainLight) => {
-                                                    shape_rtl("فاتح").into_owned()
-                                                }
-                                                (AppLang::Ar, AppTheme::GlacialDark) => {
-                                                    shape_rtl("داكن").into_owned()
-                                                }
-                                                (_, AppTheme::PorcelainLight) => {
-                                                    "Light".to_string()
-                                                }
-                                                (_, AppTheme::GlacialDark) => "Dark".to_string(),
-                                            };
-                                            if ui
-                                                .add(
-                                                    egui::Button::new(
-                                                        RichText::new(th_lbl)
-                                                            .font(if active {
-                                                                bold_font(11.5)
-                                                            } else {
-                                                                medium_font(11.5)
-                                                            })
-                                                            .color(if active {
-                                                                pal.ice_pill_text
-                                                            } else {
-                                                                pal.text_secondary
-                                                            }),
-                                                    )
-                                                    .fill(if active {
-                                                        pal.ice_pill_bg
+                                                ctx.send_viewport_cmd(ViewportCommand::InnerSize(
+                                                    if self.is_full_mode {
+                                                        vec2(FULL_SIZE[0], FULL_SIZE[1])
                                                     } else {
-                                                        pal.glass_chip
-                                                    })
-                                                    .corner_radius(CornerRadius::same(8))
-                                                    .min_size(vec2(64.0, 26.0)),
-                                                )
-                                                .clicked()
-                                            {
-                                                self.config.theme = th;
-                                                self.anim_sort_init = false;
-                                                apply_glacial_style(
-                                                    ctx,
-                                                    self.config.theme,
-                                                    self.config.glass_opacity,
-                                                );
-                                                changed = true;
+                                                        let sz = self.mini_size();
+                                                        vec2(sz[0], sz[1])
+                                                    },
+                                                ));
+                                                self.toast(if rtl { "تمت إعادة ضبط أبعاد النافذة" } else { "Window layout reset to default" });
                                             }
-                                        }
-                                    });
-                                });
-                            }
-
-                            if matches(k_opacity) {
-                                if !first {
-                                    settings_divider(ui, pal);
-                                }
-                                first = false;
-                                ui.horizontal(|ui| {
-                                    ui.vertical(|ui| {
-                                        ui.set_max_width(
-                                            (ui.available_width() - 180.0).max(110.0),
-                                        );
-                                        ui.label(
-                                            RichText::new(
-                                                t(lang, "شفافية النافذة", "Glass Opacity").as_ref(),
-                                            )
-                                            .size(13.0)
-                                            .color(pal.text_primary),
-                                        );
-                                        ui.label(
-                                            RichText::new(
-                                                t(
-                                                    lang,
-                                                    "تحكم فوري بدرجة عتامة السطح",
-                                                    "Adjust window translucency in real time",
-                                                )
-                                                .as_ref(),
-                                            )
-                                            .size(11.0)
-                                            .color(pal.text_muted),
-                                        );
-                                    });
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        ui.label(
-                                            RichText::new(format!(
-                                                "{:.0}%",
-                                                self.config.glass_opacity * 100.0
-                                            ))
-                                            .monospace()
-                                            .size(12.0)
-                                            .color(pal.ice_accent),
-                                        );
-                                        ui.spacing_mut().slider_width = 128.0;
-                                        let rail_col = if pal.is_light {
-                                            Color32::from_rgba_unmultiplied(15, 23, 42, 28)
-                                        } else {
-                                            Color32::from_rgba_unmultiplied(241, 245, 249, 36)
-                                        };
-                                        ui.visuals_mut().widgets.inactive.bg_fill = rail_col;
-                                        ui.visuals_mut().widgets.hovered.bg_fill = pal.border_bright;
-                                        if ui
-                                            .add(
-                                                egui::Slider::new(
-                                                    &mut self.config.glass_opacity,
-                                                    0.55..=1.00,
-                                                )
-                                                .show_value(false),
-                                            )
-                                            .changed()
-                                        {
-                                            apply_glacial_style(
-                                                ctx,
-                                                self.config.theme,
-                                                self.config.glass_opacity,
-                                            );
-                                            changed = true;
-                                        }
-                                    });
-                                });
-                            }
-
-                            if matches(k_mini) {
-                                if !first {
-                                    settings_divider(ui, pal);
-                                }
-                                first = false;
-                                changed |= toggle_row(
-                                    ui,
-                                    t(lang, "البدء بالوضع المصغّر", "Start in Mini Mode").as_ref(),
-                                    t(
-                                        lang,
-                                        "نافذة بحث مدمجة عند التشغيل؛ للتوسيع Ctrl+E",
-                                        "Compact floating finder on launch; expand with Ctrl+E",
-                                    )
-                                    .as_ref(),
-                                    &mut self.config.start_in_mini_mode,
-                                    pal,
-                                );
-                            }
-
-                            if matches(k_thumbs) {
-                                if !first {
-                                    settings_divider(ui, pal);
-                                }
-                                first = false;
-                                changed |= toggle_row(
-                                    ui,
-                                    t(
-                                        lang,
-                                        "مصغّرات الصور والفيديو في القائمة",
-                                        "Inline Image & Video Thumbnails",
-                                    )
-                                    .as_ref(),
-                                    t(
-                                        lang,
-                                        "عرض معاينة مصغّرة بجانب ملفات الوسائط",
-                                        "Render Shell thumbnails next to media rows",
-                                    )
-                                    .as_ref(),
-                                    &mut self.config.show_thumbnails_in_list,
-                                    pal,
-                                );
-                            }
-
-                            if matches(k_preview) {
-                                if !first {
-                                    settings_divider(ui, pal);
-                                }
-                                first = false;
-                                changed |= toggle_row(
-                                    ui,
-                                    t(
-                                        lang,
-                                        "لوحة المعاينة في الوضع الكامل",
-                                        "Live Preview Panel in Full Mode",
-                                    )
-                                    .as_ref(),
-                                    t(
-                                        lang,
-                                        "إظهار تفاصيل وصور وملفات الكود على الجانب",
-                                        "Display media, document & code inspector side panel",
-                                    )
-                                    .as_ref(),
-                                    &mut self.config.show_preview_in_full,
-                                    pal,
-                                );
-                            }
-
-                            if matches(k_reset_win) {
-                                if !first {
-                                    settings_divider(ui, pal);
-                                }
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new(
-                                            t(
-                                                lang,
-                                                "موضع وحجم النافذة",
-                                                "Window Position & Size",
-                                            )
-                                            .as_ref(),
-                                        )
-                                        .size(12.5)
-                                        .color(pal.text_secondary),
+                                            false
+                                        },
                                     );
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        if ui
-                                            .add(
-                                                egui::Button::new(
-                                                    RichText::new(
-                                                        t(lang, "إعادة ضبط", "Reset Layout")
-                                                            .as_ref(),
-                                                    )
-                                                    .size(11.5)
-                                                    .color(pal.text_primary),
-                                                )
-                                                .fill(pal.glass_chip)
-                                                .corner_radius(CornerRadius::same(8)),
-                                            )
-                                            .clicked()
-                                        {
-                                            self.config.window_pos = None;
-                                            self.config.mini_size = None;
-                                            self.config.full_size = None;
-                                            changed = true;
-                                            ctx.send_viewport_cmd(ViewportCommand::InnerSize(
-                                                if self.is_full_mode {
-                                                    vec2(FULL_SIZE[0], FULL_SIZE[1])
-                                                } else {
-                                                    let sz = self.mini_size();
-                                                    vec2(sz[0], sz[1])
-                                                },
-                                            ));
-                                            self.toast(if lang == AppLang::Ar {
-                                                "تمت إعادة ضبط أبعاد النافذة"
-                                            } else {
-                                                "Window layout reset to default"
-                                            });
-                                        }
-                                    });
-                                });
-                            }
-                        },
-                    );
-                    ui.add_space(10.0);
-                }
-
-                // Card 2: Search & Productivity
-                let k_sys_search = "windows settings apps system search تطبيقات إعدادات ويندوز";
-                let k_calc = "calculator math expressions unit convert حاسبة تحويل وحدات";
-                let k_clip = "clipboard history snippets حافظة نسخ";
-                let k_doc_idx = "document semantic description content local offline وصف محتوى مستندات معنى محلي";
-                let k_max = "max results limit performance عدد النتائج حد أداء";
-                let k_history = "recent search history clear سجل البحث مسح";
-                let any_c2 = show_tab(SettingsTab::Search)
-                    && (matches(k_sys_search)
-                        || matches(k_calc)
-                        || matches(k_clip)
-                        || matches(k_doc_idx)
-                        || matches(k_max)
-                        || matches(k_history));
-
-                if any_c2 {
-                    rendered_any_card = true;
-                    settings_card(
-                        ui,
-                        t(lang, "البحث والإنتاجية", "Search & Productivity").as_ref(),
-                        pal,
-                        |ui| {
-                            let mut first = true;
-                            if matches(k_sys_search) {
-                                first = false;
-                                changed |= toggle_row(
-                                    ui,
-                                    t(
-                                        lang,
-                                        "البحث في تطبيقات وإعدادات Windows",
-                                        "Search Windows Settings & Apps",
-                                    )
-                                    .as_ref(),
-                                    t(
-                                        lang,
-                                        "إدراج أدوات النظام وتطبيقات قائمة ابدأ ضمن النتائج",
-                                        "Include Windows settings, Start Menu apps & system tools",
-                                    )
-                                    .as_ref(),
-                                    &mut self.config.search_system_and_settings,
-                                    pal,
-                                );
-                            }
-
-                            if matches(k_calc) {
-                                if !first {
-                                    settings_divider(ui, pal);
-                                }
-                                first = false;
-                                changed |= toggle_row(
-                                    ui,
-                                    t(
-                                        lang,
-                                        "الحاسبة ومحوّل الوحدات الفوري",
-                                        "Instant Calculator & Unit Converter",
-                                    )
-                                    .as_ref(),
-                                    t(
-                                        lang,
-                                        "جرّب (=1920*1080) أو (=500mb to gb)",
-                                        "Try =1920*1080 or =500mb to gb directly in search",
-                                    )
-                                    .as_ref(),
-                                    &mut self.config.enable_calculator,
-                                    pal,
-                                );
-                            }
-
-                            if matches(k_clip) {
-                                if !first {
-                                    settings_divider(ui, pal);
-                                }
-                                first = false;
-                                if toggle_row(
-                                    ui,
-                                    t(lang, "سجل الحافظة الذكي", "Smart Clipboard History").as_ref(),
-                                    t(
-                                        lang,
-                                        "حفظ آخر 40 نص منسوخ للوصول السريع (Ctrl+Shift+V)",
-                                        "Remember last 40 copied snippets (Ctrl+Shift+V)",
-                                    )
-                                    .as_ref(),
-                                    &mut self.config.enable_clipboard_history,
-                                    pal,
-                                ) {
-                                    self.clipboard_history
-                                        .set_enabled(self.config.enable_clipboard_history);
-                                    changed = true;
-                                }
-                            }
-
-                            if matches(k_doc_idx) {
-                                if !first {
-                                    settings_divider(ui, pal);
-                                }
-                                first = false;
-                                let mut doc_on = self.config.enable_local_doc_index;
-                                if toggle_row(
-                                    ui,
-                                    t(
-                                        lang,
-                                        "البحث بالوصف ومحتوى المستندات محلياً",
-                                        "Local Document Description Index",
-                                    )
-                                    .as_ref(),
-                                    t(
-                                        lang,
-                                        "فهرسة محلية دون إنترنت لملفات المستندات والتنزيلات وسطح المكتب (عربي وإنجليزي)",
-                                        "Offline AR+EN concept & body index for Documents, Desktop & Downloads",
-                                    )
-                                    .as_ref(),
-                                    &mut doc_on,
-                                    pal,
-                                ) {
-                                    self.config.enable_local_doc_index = doc_on;
-                                    changed = true;
-                                    if doc_on {
-                                        self.semantic.start_sync(self.config.clone());
-                                    }
-                                }
-                                ui.add_space(4.0);
-                                ui.horizontal(|ui| {
-                                    let is_sync = self
-                                        .semantic
-                                        .indexing
-                                        .load(std::sync::atomic::Ordering::Relaxed);
-                                    let cnt = self
-                                        .semantic
-                                        .indexed_count
-                                        .load(std::sync::atomic::Ordering::Relaxed);
-                                    let st_lbl = if is_sync {
-                                        match lang {
-                                            AppLang::Ar => shape_rtl(&format!(
-                                                "جاري الفهرسة المحلية... ({} مستند)",
-                                                cnt
-                                            ))
-                                            .into_owned(),
-                                            AppLang::En => {
-                                                format!("Indexing locally... ({} docs)", cnt)
-                                            }
-                                        }
-                                    } else {
-                                        match lang {
-                                            AppLang::Ar => shape_rtl(&format!(
-                                                "{} مستند مفهرس محلياً",
-                                                cnt
-                                            ))
-                                            .into_owned(),
-                                            AppLang::En => format!("{} docs indexed locally", cnt),
-                                        }
-                                    };
-                                    ui.label(
-                                        RichText::new(st_lbl).size(11.0).color(pal.ice_accent),
-                                    );
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        if ui
-                                            .add_enabled(
-                                                !is_sync && self.config.enable_local_doc_index,
-                                                egui::Button::new(
-                                                    RichText::new(
-                                                        t(lang, "تحديث الفهرس", "Sync Now")
-                                                            .as_ref(),
-                                                    )
-                                                    .size(11.0)
-                                                    .color(pal.text_primary),
-                                                )
-                                                .fill(pal.glass_chip)
-                                                .corner_radius(CornerRadius::same(7)),
-                                            )
-                                            .clicked()
-                                        {
-                                            self.semantic.start_sync(self.config.clone());
-                                        }
-                                    });
-                                });
-                            }
-
-                            if matches(k_max) {
-                                if !first {
-                                    settings_divider(ui, pal);
-                                }
-                                first = false;
-                                ui.horizontal(|ui| {
-                                    ui.vertical(|ui| {
-                                        ui.set_max_width(
-                                            (ui.available_width() - 180.0).max(110.0),
-                                        );
-                                        ui.label(
-                                            RichText::new(
-                                                t(lang, "الحد الأقصى للنتائج", "Max Sorted Results")
-                                                    .as_ref(),
-                                            )
-                                            .size(13.0)
-                                            .color(pal.text_primary),
-                                        );
-                                        ui.label(
-                                            RichText::new(
-                                                t(
-                                                    lang,
-                                                    "أقل = عرض أسرع عند البحث الواسع",
-                                                    "Lower keeps broad queries snappier",
-                                                )
-                                                .as_ref(),
-                                            )
-                                            .size(11.0)
-                                            .color(pal.text_muted),
-                                        );
-                                    });
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        ui.label(
-                                            RichText::new(format!("{}", self.config.max_results))
-                                                .monospace()
-                                                .size(12.0)
-                                                .color(pal.ice_accent),
-                                        );
-                                        ui.spacing_mut().slider_width = 128.0;
-                                        let rail_col = if pal.is_light {
-                                            Color32::from_rgba_unmultiplied(15, 23, 42, 28)
-                                        } else {
-                                            Color32::from_rgba_unmultiplied(241, 245, 249, 36)
-                                        };
-                                        ui.visuals_mut().widgets.inactive.bg_fill = rail_col;
-                                        ui.visuals_mut().widgets.hovered.bg_fill = pal.border_bright;
-                                        if ui
-                                            .add(
-                                                egui::Slider::new(
-                                                    &mut self.config.max_results,
-                                                    300..=5000,
-                                                )
-                                                .show_value(false),
-                                            )
-                                            .changed()
-                                        {
-                                            changed = true;
-                                        }
-                                    });
-                                });
-                            }
-
-                            if matches(k_history) {
-                                if !first {
-                                    settings_divider(ui, pal);
-                                }
-                                ui.horizontal(|ui| {
-                                    let count = self.config.recent_queries.len();
-                                    let lbl = match lang {
-                                        AppLang::Ar => {
-                                            shape_rtl(&format!("سجل البحث السابق ({})", count))
-                                                .into_owned()
-                                        }
-                                        AppLang::En => format!("Recent Search History ({})", count),
-                                    };
-                                    ui.label(
-                                        RichText::new(lbl)
-                                            .size(12.5)
-                                            .color(pal.text_secondary),
-                                    );
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        if ui
-                                            .add_enabled(
-                                                count > 0,
-                                                egui::Button::new(
-                                                    RichText::new(
-                                                        t(lang, "مسح السجل", "Clear History")
-                                                            .as_ref(),
-                                                    )
-                                                    .size(11.5)
-                                                    .color(if count > 0 {
-                                                        pal.text_primary
-                                                    } else {
-                                                        pal.text_muted
-                                                    }),
-                                                )
-                                                .fill(pal.glass_chip)
-                                                .corner_radius(CornerRadius::same(8)),
-                                            )
-                                            .clicked()
-                                        {
-                                            self.config.recent_queries.clear();
-                                            changed = true;
-                                            self.toast(if lang == AppLang::Ar {
-                                                "تم مسح سجل البحث"
-                                            } else {
-                                                "Search history cleared"
-                                            });
-                                        }
-                                    });
-                                });
-                            }
-                        },
-                    );
-                    ui.add_space(10.0);
-                }
-
-                // Card 3: System, Startup & Hotkeys
-                let k_startup = "startup autostart windows boot تشغيل تلقائي بدء";
-                let k_blur = "auto hide blur focus إخفاء تلقائي فقدان التركيز";
-                let k_ctx_menu = "explorer menu context right click مستكشف قائمة كليك يمين";
-                let k_hotkey = "hotkey shortcut key اختصار تشغيل عام";
-                let k_shortcuts =
-                    "desktop start menu shortcuts install اختصارات سطح المكتب قائمة ابدأ";
-                let any_c3 = show_tab(SettingsTab::System)
-                    && (matches(k_startup)
-                        || matches(k_blur)
-                        || matches(k_ctx_menu)
-                        || matches(k_hotkey)
-                        || matches(k_shortcuts));
-
-                if any_c3 {
-                    rendered_any_card = true;
-                    settings_card(
-                        ui,
-                        t(lang, "النظام والاختصارات", "System & Shortcuts").as_ref(),
-                        pal,
-                        |ui| {
-                            let mut first = true;
-                            if matches(k_startup) {
-                                first = false;
-                                let mut sw = self.config.start_with_windows;
-                                if toggle_row(
-                                    ui,
-                                    t(
-                                        lang,
-                                        "تشغيل BlinkFind مع Windows",
-                                        "Start BlinkFind with Windows",
-                                    )
-                                    .as_ref(),
-                                    t(
-                                        lang,
-                                        "التشغيل تلقائياً عند تسجيل الدخول للنظام",
-                                        "Launch silently in the background when you sign in",
-                                    )
-                                    .as_ref(),
-                                    &mut sw,
-                                    pal,
-                                ) {
-                                    match set_start_with_windows(sw) {
-                                        Ok(()) => {
-                                            self.config.start_with_windows = sw;
-                                            changed = true;
-                                            self.toast(if lang == AppLang::Ar {
-                                                if sw {
-                                                    "تم تفعيل التشغيل التلقائي"
-                                                } else {
-                                                    "تم إيقاف التشغيل التلقائي"
-                                                }
-                                            } else if sw {
-                                                "Startup enabled"
-                                            } else {
-                                                "Startup disabled"
-                                            });
-                                        }
-                                        Err(e) => self.toast(format!("Startup error: {}", e)),
-                                    }
-                                }
-                            }
-
-                            if matches(k_blur) {
-                                if !first {
-                                    settings_divider(ui, pal);
-                                }
-                                first = false;
-                                changed |= toggle_row(
-                                    ui,
-                                    t(
-                                        lang,
-                                        "إخفاء النافذة تلقائياً عند النقر خارجها",
-                                        "Auto-hide When Losing Focus",
-                                    )
-                                    .as_ref(),
-                                    t(
-                                        lang,
-                                        "تختفي تلقائياً عند الانتقال لنافذة أخرى",
-                                        "Acts like a quick launcher and hides when clicking away",
-                                    )
-                                    .as_ref(),
-                                    &mut self.config.auto_hide_on_blur,
-                                    pal,
-                                );
-                            }
-
-                            if matches(k_ctx_menu) {
-                                if !first {
-                                    settings_divider(ui, pal);
-                                }
-                                first = false;
-                                let mut cm = self.config.explorer_context_menu;
-                                if toggle_row(
-                                    ui,
-                                    t(
-                                        lang,
-                                        "إضافة خيار البحث في قائمة كليك يمين",
-                                        "Explorer Folder Context Menu",
-                                    )
-                                    .as_ref(),
-                                    t(
-                                        lang,
-                                        "البحث المباشر داخل أي مجلد من مستكشف Windows",
-                                        "Adds \"Search here with BlinkFind\" when right-clicking folders",
-                                    )
-                                    .as_ref(),
-                                    &mut cm,
-                                    pal,
-                                ) {
-                                    match set_explorer_context_menu(cm, APP_ICON_ICO_BYTES) {
-                                        Ok(()) => {
-                                            self.config.explorer_context_menu = cm;
-                                            changed = true;
-                                            self.toast(if lang == AppLang::Ar {
-                                                if cm {
-                                                    "تمت الإضافة لقائمة مستكشف الملفات"
-                                                } else {
-                                                    "تمت الإزالة من قائمة مستكشف الملفات"
-                                                }
-                                            } else if cm {
-                                                "Added to Explorer context menu"
-                                            } else {
-                                                "Removed from Explorer context menu"
-                                            });
-                                        }
-                                        Err(e) => self.toast(format!("Context menu error: {}", e)),
-                                    }
-                                }
-                            }
-
-                            if matches(k_hotkey) {
-                                if !first {
-                                    settings_divider(ui, pal);
-                                }
-                                first = false;
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new(
-                                            t(lang, "اختصار التشغيل العام", "Global Hotkey")
-                                                .as_ref(),
-                                        )
-                                        .size(13.0)
-                                        .color(pal.text_primary),
-                                    );
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        if ui
-                                            .add(
-                                                egui::Button::new(
-                                                    RichText::new(
-                                                        t(lang, "تطبيق", "Apply").as_ref(),
-                                                    )
-                                                    .font(bold_font(11.5))
-                                                    .color(pal.ice_pill_text),
-                                                )
-                                                .fill(pal.ice_pill_bg)
-                                                .corner_radius(CornerRadius::same(7)),
-                                            )
-                                            .clicked()
-                                        {
-                                            let spec = self.hotkey_input.clone();
-                                            self.apply_new_hotkey(&spec);
-                                        }
-                                        ui.add_sized(
-                                            vec2(118.0, 24.0),
-                                            TextEdit::singleline(&mut self.hotkey_input)
-                                                .hint_text("Alt+Space"),
-                                        );
-                                    });
-                                });
-                                ui.add_space(5.0);
-                                ui.horizontal_wrapped(|ui| {
-                                    for preset in ["Alt+Space", "Ctrl+Space", "Ctrl+Shift+F", "F9"]
-                                    {
-                                        let active = self
-                                            .config
-                                            .hotkey_label
-                                            .eq_ignore_ascii_case(preset);
-                                        if ui
-                                            .add(
-                                                egui::Button::new(
-                                                    RichText::new(preset)
-                                                        .monospace()
-                                                        .size(10.5)
-                                                        .color(if active {
-                                                            pal.ice_accent
-                                                        } else {
-                                                            pal.text_secondary
-                                                        }),
-                                                )
-                                                .fill(pal.glass_chip)
-                                                .stroke(if active {
-                                                    Stroke::new(0.9_f32, pal.ice_accent)
-                                                } else {
-                                                    Stroke::NONE
-                                                })
-                                                .corner_radius(CornerRadius::same(6)),
-                                            )
-                                            .clicked()
-                                        {
-                                            self.apply_new_hotkey(preset);
-                                        }
-                                    }
-                                });
-                            }
-
-                            if matches(k_shortcuts) {
-                                if !first {
-                                    settings_divider(ui, pal);
-                                }
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new(
-                                            t(
-                                                lang,
-                                                "اختصارات النظام بالأيقونة الجديدة",
-                                                "Desktop & Start Menu Shortcuts",
-                                            )
-                                            .as_ref(),
-                                        )
-                                        .size(12.5)
-                                        .color(pal.text_primary),
-                                    );
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        if ui
-                                            .add(
-                                                egui::Button::new(
-                                                    RichText::new(
-                                                        t(
-                                                            lang,
-                                                            "إنشاء / تحديث",
-                                                            "Install / Update",
-                                                        )
-                                                        .as_ref(),
-                                                    )
-                                                    .font(bold_font(11.5))
-                                                    .color(pal.ice_pill_text),
-                                                )
-                                                .fill(pal.ice_pill_bg)
-                                                .corner_radius(CornerRadius::same(8)),
-                                            )
-                                            .clicked()
-                                        {
-                                            match install_desktop_and_start_shortcuts(
-                                                APP_ICON_ICO_BYTES,
-                                            ) {
-                                                Ok(msg) => self.toast(msg),
-                                                Err(e) => self.toast(e),
-                                            }
-                                        }
-                                    });
-                                });
-                                ui.add_space(7.0);
-                                let shortcuts: &[(&str, &str, &str)] = &[
-                                    (
-                                        self.config.hotkey_label.as_str(),
-                                        "إظهار/إخفاء",
-                                        "Show / Hide",
-                                    ),
-                                    ("Ctrl+Space", "معاينة", "Quick Look"),
-                                    ("Ctrl+Shift+V", "الحافظة", "Clipboard"),
-                                    ("Ctrl+E", "مصغّر/كامل", "Mini / Full"),
-                                    ("Tab", "المعاينة", "Preview"),
-                                    ("Ctrl+↵", "المستكشف", "Explorer"),
-                                ];
-                                for chunk in shortcuts.chunks(3) {
-                                    ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 6.0;
-                                        for (key, ar, en) in chunk {
-                                            egui::Frame::NONE
-                                                .fill(pal.glass_chip)
-                                                .corner_radius(CornerRadius::same(7))
-                                                .inner_margin(Margin::symmetric(8, 4))
-                                                .show(ui, |ui| {
-                                                    ui.horizontal(|ui| {
-                                                        ui.spacing_mut().item_spacing.x = 5.0;
-                                                        ui.label(
-                                                            RichText::new(*key)
-                                                                .monospace()
-                                                                .size(10.5)
-                                                                .color(pal.text_strong),
-                                                        );
-                                                        ui.label(
-                                                            RichText::new(t(lang, ar, en).as_ref())
-                                                                .size(10.5)
-                                                                .color(pal.text_muted),
-                                                        );
-                                                    });
-                                                });
-                                        }
-                                    });
-                                    ui.add_space(5.0);
-                                }
-                            }
-                        },
-                    );
-                    ui.add_space(10.0);
-                }
-
-                // Card 5: Updates & About
-                let k_upd = "update updates version about github check تحديث تحديثات اصدار حول";
-                if show_tab(SettingsTab::System) && matches(k_upd) {
-                    rendered_any_card = true;
-                    settings_card(
-                        ui,
-                        t(lang, "التحديثات وحول التطبيق", "Updates & About").as_ref(),
-                        pal,
-                        |ui| {
-                            ui.horizontal(|ui| {
-                                ui.vertical(|ui| {
-                                    ui.label(
-                                        RichText::new(format!("BlinkFind  v{}", CURRENT_VERSION))
-                                            .font(bold_font(12.5))
-                                            .color(pal.text_strong),
-                                    );
-                                    let sub = if is_msix_packaged() {
-                                        t(
-                                            lang,
-                                            "تُدار التحديثات تلقائياً عبر متجر مايكروسوفت",
-                                            "Updates are managed automatically by Microsoft Store",
-                                        )
-                                        .into_owned()
-                                    } else {
-                                        match &self.updater.status {
-                                            UpdateStatus::Idle => t(
-                                                lang,
-                                                "التحديث المباشر من GitHub جاهز",
-                                                "Direct GitHub updates ready",
-                                            )
-                                            .into_owned(),
-                                            UpdateStatus::Checking => t(
-                                                lang,
-                                                "جاري التحقق من التحديثات...",
-                                                "Checking for updates...",
-                                            )
-                                            .into_owned(),
-                                            UpdateStatus::UpToDate => t(
-                                                lang,
-                                                "أنت تستخدم أحدث إصدار",
-                                                "You are on the latest version",
-                                            )
-                                            .into_owned(),
-                                            UpdateStatus::Available(v) => {
-                                                if lang == AppLang::Ar {
-                                                    shape_rtl(&format!("إصدار جديد متوفر: v{}", v))
-                                                        .into_owned()
-                                                } else {
-                                                    format!("New version available: v{}", v)
-                                                }
-                                            }
-                                            UpdateStatus::Downloading(f) => {
-                                                if lang == AppLang::Ar {
-                                                    shape_rtl(&format!(
-                                                        "جاري التحميل... {:.0}%",
-                                                        f * 100.0
-                                                    ))
-                                                    .into_owned()
-                                                } else {
-                                                    format!("Downloading update... {:.0}%", f * 100.0)
-                                                }
-                                            }
-                                            UpdateStatus::Installing => t(
-                                                lang,
-                                                "جاري التثبيت وإعادة التشغيل...",
-                                                "Installing and restarting...",
-                                            )
-                                            .into_owned(),
-                                            UpdateStatus::Error(e) => e.clone(),
-                                        }
-                                    };
-                                    ui.label(RichText::new(sub).size(11.0).color(pal.text_muted));
-                                });
-                                if !is_msix_packaged() {
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        if let Some(info) = self.updater.available.clone() {
-                                            if !matches!(
-                                                self.updater.status,
-                                                UpdateStatus::Downloading(_) | UpdateStatus::Installing
-                                            ) && ui
-                                                .add(
-                                                    egui::Button::new(
-                                                        RichText::new(
-                                                            t(lang, "تحديث الآن", "Update Now")
-                                                                .as_ref(),
-                                                        )
-                                                        .font(medium_font(11.5))
-                                                        .color(pal.ice_pill_text),
-                                                    )
-                                                    .fill(pal.ice_pill_bg)
-                                                    .corner_radius(CornerRadius::same(8))
-                                                    .min_size(vec2(88.0, 28.0)),
-                                                )
-                                                .clicked()
-                                            {
-                                                self.updater.install_update(info);
-                                            }
-                                        }
-                                        if ui
-                                            .add(
-                                                egui::Button::new(
-                                                    RichText::new(
-                                                        t(lang, "فحص التحديثات", "Check Now")
-                                                            .as_ref(),
-                                                    )
-                                                    .font(medium_font(11.5))
-                                                    .color(pal.text_primary),
-                                                )
-                                                .fill(pal.glass_chip)
-                                                .corner_radius(CornerRadius::same(8))
-                                                .min_size(vec2(84.0, 28.0)),
-                                            )
-                                            .clicked()
-                                        {
-                                            self.updater.check_in_background(0);
-                                        }
-                                    });
                                 }
                             });
-                            if !is_msix_packaged() {
-                                ui.add_space(6.0);
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new(
-                                            t(
-                                                lang,
-                                                "التحقق التلقائي من التحديثات عند التشغيل",
-                                                "Check automatically on startup",
-                                            )
-                                            .as_ref(),
-                                        )
-                                        .size(11.5)
-                                        .color(pal.text_secondary),
-                                    );
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        if soft_toggle_switch(
-                                            ui,
-                                            &mut self.config.auto_check_updates,
-                                            pal,
-                                        )
-                                        .clicked()
-                                        {
-                                            let _ = self.config.save();
-                                        }
-                                    });
-                                });
-                            }
-                        },
-                    );
-                    ui.add_space(10.0);
-                }
+                            ui.add_space(16.0);
+                        }
 
-                // Card 4: Index & Storage
-                let k_status = "index rebuild cache clear storage فهرس فهرسة كاش مسح إعادة";
-                let k_roots = "indexed folders drives browse مسارات مجلدات أقراص استعراض";
-                let k_excl = "exclusions exclude ignore patterns استثناء استثناءات تجاهل";
-                let any_c4 = show_tab(SettingsTab::Index)
-                    && (matches(k_status) || matches(k_roots) || matches(k_excl));
+                        // --- Section 2: Search & Productivity ---
+                        let k_sys_search = "windows settings apps system search تطبيقات إعدادات ويندوز";
+                        let k_calc = "calculator math expressions unit convert حاسبة تحويل وحدات";
+                        let k_clip = "clipboard history snippets حافظة نسخ";
+                        let k_doc_idx = "document semantic description content local offline وصف محتوى مستندات معنى محلي";
+                        let k_max = "max results limit performance عدد النتائج حد أداء";
+                        let k_history = "recent search history clear سجل البحث مسح";
+                        let any_c2 = show_tab(SettingsTab::Search)
+                            && (matches(k_sys_search) || matches(k_calc) || matches(k_clip) || matches(k_doc_idx) || matches(k_max) || matches(k_history));
 
-                if any_c4 {
-                    rendered_any_card = true;
-                    settings_card(
-                        ui,
-                        t(lang, "الفهرس والتخزين", "Index & Storage").as_ref(),
-                        pal,
-                        |ui| {
-                            let mut first = true;
-                            if matches(k_status) {
-                                first = false;
-                                ui.horizontal(|ui| {
-                                    let idx_summary = if lang == AppLang::Ar {
-                                        shape_rtl(&format!(
-                                            "{} ملف  •  {} مجلد  •  {}",
-                                            compact_count(self.store.len()),
-                                            compact_count(self.store.dir_spans().len()),
-                                            self.index_mode.badge()
-                                        ))
-                                        .into_owned()
-                                    } else {
-                                        format!(
-                                            "{} files  •  {} folders  •  {}",
-                                            compact_count(self.store.len()),
-                                            compact_count(self.store.dir_spans().len()),
-                                            self.index_mode.badge()
-                                        )
-                                    };
-                                    ui.label(
-                                        RichText::new(idx_summary)
-                                            .size(12.5)
-                                            .color(pal.ice_accent),
-                                    );
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        if ui
-                                            .add(
-                                                egui::Button::new(
-                                                    RichText::new(
-                                                        t(lang, "مسح الكاش", "Clear Cache")
-                                                            .as_ref(),
-                                                    )
-                                                    .size(11.5)
-                                                    .color(pal.text_secondary),
-                                                )
-                                                .fill(pal.glass_chip)
-                                                .corner_radius(CornerRadius::same(8)),
-                                            )
-                                            .clicked()
-                                        {
-                                            let _ = cache::clear_cache();
-                                            self.settings_index_dirty = false;
-                                            self.indexer.rebuild(self.config.clone());
-                                            self.toast(if lang == AppLang::Ar {
-                                                "تم مسح الكاش وإعادة الفهرسة"
-                                            } else {
-                                                "Cache cleared — rebuilding..."
-                                            });
-                                        }
-                                        if ui
-                                            .add(
-                                                egui::Button::new(
-                                                    RichText::new(
-                                                        t(lang, "إعادة الفهرسة", "Rebuild Index")
-                                                            .as_ref(),
-                                                    )
-                                                    .font(bold_font(11.5))
-                                                    .color(pal.ice_pill_text),
-                                                )
-                                                .fill(pal.ice_pill_bg)
-                                                .corner_radius(CornerRadius::same(8)),
-                                            )
-                                            .clicked()
-                                        {
-                                            self.settings_index_dirty = false;
-                                            self.indexer.rebuild(self.config.clone());
-                                            self.toast(if lang == AppLang::Ar {
-                                                "جاري إعادة فهرسة الملفات..."
-                                            } else {
-                                                "Rebuilding index..."
-                                            });
-                                        }
-                                    });
-                                });
-                                if self.settings_index_dirty {
-                                    ui.add_space(4.0);
-                                    ui.label(
-                                        RichText::new(
-                                            t(
-                                                lang,
-                                                "تم تعديل المجلدات أو الاستثناءات — اضغط «إعادة الفهرسة» لتطبيق التغييرات",
-                                                "Folders or exclusions changed — click Rebuild Index to apply",
-                                            )
-                                            .as_ref(),
-                                        )
-                                        .size(11.0)
-                                        .color(pal.ice_accent),
+                        if any_c2 {
+                            rendered_any_card = true;
+                            settings_section_card(ui, t(lang, "البحث والإنتاجية", "Search & productivity").as_ref(), rtl, pal, |ui| {
+                                let mut first = true;
+                                if matches(k_sys_search) {
+                                    first = false;
+                                    changed |= toggle_row_dir(
+                                        ui,
+                                        rtl,
+                                        t(lang, "تطبيقات وإعدادات Windows", "Windows settings & apps").as_ref(),
+                                        t(lang, "إدراج أدوات النظام وتطبيقات قائمة ابدأ ضمن نتائج البحث", "Include Windows settings, Start Menu apps, and tools").as_ref(),
+                                        &mut self.config.search_system_and_settings,
+                                        pal,
                                     );
                                 }
-                            }
-
-                            if matches(k_roots) {
-                                if !first {
-                                    settings_divider(ui, pal);
-                                }
-                                first = false;
-                                ui.label(
-                                    RichText::new(
-                                        t(
-                                            lang,
-                                            "المجلدات المفهرسة (فارغ = جميع الأقراص المحلية)",
-                                            "Indexed Folders (empty = all local drives)",
-                                        )
-                                        .as_ref(),
-                                    )
-                                    .size(12.0)
-                                    .color(pal.text_secondary),
-                                );
-                                ui.add_space(4.0);
-                                let mut rem_root = None;
-                                for (i, r) in self.config.indexed_roots.iter().enumerate() {
-                                    ui.horizontal(|ui| {
-                                        ui.label(
-                                            RichText::new(r)
-                                                .monospace()
-                                                .size(11.5)
-                                                .color(pal.text_primary),
-                                        );
-                                        if ui
-                                            .add(
-                                                egui::Button::new(
-                                                    RichText::new("×")
-                                                        .size(12.0)
-                                                        .color(pal.text_muted),
-                                                )
-                                                .frame(false),
-                                            )
-                                            .clicked()
-                                        {
-                                            rem_root = Some(i);
-                                        }
-                                    });
-                                }
-                                if let Some(i) = rem_root {
-                                    self.config.indexed_roots.remove(i);
-                                    self.settings_index_dirty = true;
-                                    changed = true;
-                                }
-                                ui.horizontal(|ui| {
-                                    let field_w = (ui.available_width() - 148.0).max(120.0);
-                                    ui.add_sized(
-                                        vec2(field_w, 24.0),
-                                        TextEdit::singleline(&mut self.new_root_input)
-                                            .hint_text(r"D:\Projects"),
+                                if matches(k_calc) {
+                                    if !first { settings_divider(ui, pal); }
+                                    first = false;
+                                    changed |= toggle_row_dir(
+                                        ui,
+                                        rtl,
+                                        t(lang, "الحاسبة ومحوّل الوحدات", "Calculator & unit converter").as_ref(),
+                                        t(lang, "احسب مباشرة في شريط البحث مثل =1920*1080 أو =500mb to gb", "Evaluate =1920*1080 or =500mb to gb inline").as_ref(),
+                                        &mut self.config.enable_calculator,
+                                        pal,
                                     );
-                                    if ui
-                                        .add(
-                                            egui::Button::new(
-                                                RichText::new(t(lang, "إضافة", "Add").as_ref())
-                                                    .size(11.5)
-                                                    .color(pal.text_primary),
-                                            )
-                                            .fill(pal.glass_chip)
-                                            .corner_radius(CornerRadius::same(7)),
-                                        )
-                                        .clicked()
-                                    {
-                                        let v = self.new_root_input.trim().to_string();
-                                        if !v.is_empty()
-                                            && !self
-                                                .config
-                                                .indexed_roots
-                                                .iter()
-                                                .any(|x| x.eq_ignore_ascii_case(&v))
-                                        {
-                                            self.config.indexed_roots.push(v);
-                                            self.new_root_input.clear();
-                                            self.settings_index_dirty = true;
-                                            changed = true;
+                                }
+                                if matches(k_clip) {
+                                    if !first { settings_divider(ui, pal); }
+                                    first = false;
+                                    if toggle_row_dir(
+                                        ui,
+                                        rtl,
+                                        t(lang, "سجل الحافظة", "Clipboard history").as_ref(),
+                                        t(lang, "الاحتفاظ بآخر 40 نصاً منسوخاً للوصول السريع عبر Ctrl+Shift+V", "Keep last 40 copied snippets (Ctrl+Shift+V)").as_ref(),
+                                        &mut self.config.enable_clipboard_history,
+                                        pal,
+                                    ) {
+                                        self.clipboard_history.set_enabled(self.config.enable_clipboard_history);
+                                        changed = true;
+                                    }
+                                }
+                                if matches(k_doc_idx) {
+                                    if !first { settings_divider(ui, pal); }
+                                    first = false;
+                                    let mut doc_on = self.config.enable_local_doc_index;
+                                    if toggle_row_dir(
+                                        ui,
+                                        rtl,
+                                        t(lang, "فهرسة محتوى المستندات محلياً", "Local document indexing").as_ref(),
+                                        t(lang, "بحث محلي دون إنترنت بالوصف والمحتوى في المستندات والتنزيلات وسطح المكتب", "Offline AR+EN content index for Documents, Desktop, and Downloads").as_ref(),
+                                        &mut doc_on,
+                                        pal,
+                                    ) {
+                                        self.config.enable_local_doc_index = doc_on;
+                                        changed = true;
+                                        if doc_on {
+                                            self.semantic.start_sync(self.config.clone());
                                         }
                                     }
-                                    if ui
-                                        .add(
-                                            egui::Button::new(
-                                                RichText::new(
-                                                    t(lang, "استعراض...", "Browse...").as_ref(),
+                                    let is_sync = self.semantic.indexing.load(std::sync::atomic::Ordering::Relaxed);
+                                    let cnt = self.semantic.indexed_count.load(std::sync::atomic::Ordering::Relaxed);
+                                    let st_lbl = if is_sync {
+                                        if rtl { shape_rtl(&format!("جاري الفهرسة المحلية ({} مستند)", cnt)).into_owned() } else { format!("Indexing locally ({} docs)", cnt) }
+                                    } else if rtl {
+                                        shape_rtl(&format!("{} مستند مفهرس محلياً", cnt)).into_owned()
+                                    } else {
+                                        format!("{} documents indexed locally", cnt)
+                                    };
+                                    ui.add_space(4.0);
+                                    settings_row_with_control(
+                                        ui,
+                                        rtl,
+                                        "",
+                                        &st_lbl,
+                                        pal,
+                                        110.0,
+                                        |ui| {
+                                            let btn = ui.add_enabled(
+                                                !is_sync && self.config.enable_local_doc_index,
+                                                egui::Button::new(
+                                                    RichText::new(t(lang, "تحديث الفهرس", "Sync now").as_ref())
+                                                        .font(medium_font(11.5))
+                                                        .color(if !is_sync && self.config.enable_local_doc_index { pal.text_primary } else { pal.text_muted }),
                                                 )
-                                                .size(11.5)
-                                                .color(pal.ice_accent),
-                                            )
-                                            .fill(pal.glass_chip)
-                                            .corner_radius(CornerRadius::same(7)),
-                                        )
-                                        .clicked()
-                                    {
-                                        if let Some(dir) = pick_folder_dialog(
-                                            "Select folder to index in BlinkFind",
-                                        ) {
-                                            if !self
-                                                .config
-                                                .indexed_roots
-                                                .iter()
-                                                .any(|x| x.eq_ignore_ascii_case(&dir))
+                                                .fill(pal.glass_chip)
+                                                .stroke(Stroke::new(0.7_f32, pal.border_soft))
+                                                .corner_radius(CornerRadius::same(7))
+                                                .min_size(vec2(88.0, 26.0)),
+                                            );
+                                            if btn.clicked() {
+                                                self.semantic.start_sync(self.config.clone());
+                                            }
+                                            false
+                                        },
+                                    );
+                                }
+                                if matches(k_max) {
+                                    if !first { settings_divider(ui, pal); }
+                                    first = false;
+                                    let max_str = format!("{}", self.config.max_results);
+                                    let m_changed = settings_row_with_control(
+                                        ui,
+                                        rtl,
+                                        t(lang, "الحد الأقصى للنتائج", "Max sorted results").as_ref(),
+                                        t(lang, "قيمة أقل تعني عرضاً أسرع للاستعلامات الواسعة", "Lower keeps broad searches snappier").as_ref(),
+                                        pal,
+                                        200.0,
+                                        |ui| {
+                                            let mut fval = self.config.max_results as f32;
+                                            let c = if rtl {
+                                                ui.label(RichText::new(&max_str).monospace().size(12.0).color(pal.text_secondary));
+                                                ui.add_space(8.0);
+                                                glass_slider_dir(ui, &mut fval, 300.0..=5000.0, 140.0, true, pal).changed()
+                                            } else {
+                                                let r = glass_slider_dir(ui, &mut fval, 300.0..=5000.0, 140.0, false, pal).changed();
+                                                ui.add_space(8.0);
+                                                ui.label(RichText::new(&max_str).monospace().size(12.0).color(pal.text_secondary));
+                                                r
+                                            };
+                                            if c {
+                                                self.config.max_results = (fval / 100.0).round() as usize * 100;
+                                                self.config.max_results = self.config.max_results.clamp(300, 5000);
+                                            }
+                                            c
+                                        },
+                                    );
+                                    if m_changed { changed = true; }
+                                }
+                                if matches(k_history) {
+                                    if !first { settings_divider(ui, pal); }
+                                    let count = self.config.recent_queries.len();
+                                    let sub_lbl = if rtl {
+                                        shape_rtl(&format!("{} عملية بحث محفوظة", count)).into_owned()
+                                    } else {
+                                        format!("{} saved queries", count)
+                                    };
+                                    settings_row_with_control(
+                                        ui,
+                                        rtl,
+                                        t(lang, "سجل البحث السابق", "Recent search history").as_ref(),
+                                        &sub_lbl,
+                                        pal,
+                                        110.0,
+                                        |ui| {
+                                            if ui
+                                                .add_enabled(
+                                                    count > 0,
+                                                    egui::Button::new(
+                                                        RichText::new(t(lang, "مسح السجل", "Clear history").as_ref())
+                                                            .font(medium_font(11.5))
+                                                            .color(if count > 0 { pal.text_primary } else { pal.text_muted }),
+                                                    )
+                                                    .fill(pal.glass_chip)
+                                                    .stroke(Stroke::new(0.7_f32, pal.border_soft))
+                                                    .corner_radius(CornerRadius::same(7))
+                                                    .min_size(vec2(88.0, 26.0)),
+                                                )
+                                                .clicked()
                                             {
-                                                self.config.indexed_roots.push(dir);
+                                                self.config.recent_queries.clear();
+                                                changed = true;
+                                                self.toast(if rtl { "تم مسح سجل البحث" } else { "Search history cleared" });
+                                            }
+                                            false
+                                        },
+                                    );
+                                }
+                            });
+                            ui.add_space(16.0);
+                        }
+
+                        // --- Section 3: System & Shortcuts ---
+                        let k_startup = "startup autostart windows boot تشغيل تلقائي بدء";
+                        let k_blur = "auto hide blur focus إخفاء تلقائي فقدان التركيز";
+                        let k_ctx_menu = "explorer menu context right click مستكشف قائمة كليك يمين";
+                        let k_hotkey = "hotkey shortcut key اختصار تشغيل عام";
+                        let k_shortcuts = "desktop start menu shortcuts install اختصارات سطح المكتب قائمة ابدأ";
+                        let any_c3 = show_tab(SettingsTab::System)
+                            && (matches(k_startup) || matches(k_blur) || matches(k_ctx_menu) || matches(k_hotkey) || matches(k_shortcuts));
+
+                        if any_c3 {
+                            rendered_any_card = true;
+                            settings_section_card(ui, t(lang, "النظام والاختصارات", "System & shortcuts").as_ref(), rtl, pal, |ui| {
+                                let mut first = true;
+                                if matches(k_startup) {
+                                    first = false;
+                                    let mut sw = self.config.start_with_windows;
+                                    if toggle_row_dir(
+                                        ui,
+                                        rtl,
+                                        t(lang, "التشغيل مع Windows", "Start with Windows").as_ref(),
+                                        t(lang, "تشغيل الخدمة الخفيفة تلقائياً في الخلفية عند تسجيل الدخول", "Launch the lightweight tray daemon on sign-in").as_ref(),
+                                        &mut sw,
+                                        pal,
+                                    ) {
+                                        match set_start_with_windows(sw) {
+                                            Ok(()) => {
+                                                self.config.start_with_windows = sw;
+                                                changed = true;
+                                                self.toast(if rtl {
+                                                    if sw { "تم تفعيل التشغيل التلقائي" } else { "تم إيقاف التشغيل التلقائي" }
+                                                } else if sw { "Startup enabled" } else { "Startup disabled" });
+                                            }
+                                            Err(e) => self.toast(format!("Startup error: {}", e)),
+                                        }
+                                    }
+                                }
+                                if matches(k_blur) {
+                                    if !first { settings_divider(ui, pal); }
+                                    first = false;
+                                    changed |= toggle_row_dir(
+                                        ui,
+                                        rtl,
+                                        t(lang, "الإخفاء عند فقدان التركيز", "Auto-hide on blur").as_ref(),
+                                        t(lang, "إخفاء النافذة تلقائياً عند النقر خارجها", "Hide automatically when clicking another window").as_ref(),
+                                        &mut self.config.auto_hide_on_blur,
+                                        pal,
+                                    );
+                                }
+                                if matches(k_ctx_menu) {
+                                    if !first { settings_divider(ui, pal); }
+                                    first = false;
+                                    let mut cm = self.config.explorer_context_menu;
+                                    if toggle_row_dir(
+                                        ui,
+                                        rtl,
+                                        t(lang, "قائمة زر الفأرة الأيمن للمستكشف", "Explorer context menu").as_ref(),
+                                        t(lang, "إضافة خيار البحث داخل المجلد مباشرة من مستكشف Windows", "Add \"Search here with BlinkFind\" to folder menus").as_ref(),
+                                        &mut cm,
+                                        pal,
+                                    ) {
+                                        match set_explorer_context_menu(cm, APP_ICON_ICO_BYTES) {
+                                            Ok(()) => {
+                                                self.config.explorer_context_menu = cm;
+                                                changed = true;
+                                                self.toast(if rtl {
+                                                    if cm { "تمت الإضافة لقائمة مستكشف الملفات" } else { "تمت الإزالة من قائمة مستكشف الملفات" }
+                                                } else if cm { "Added to Explorer context menu" } else { "Removed from Explorer context menu" });
+                                            }
+                                            Err(e) => self.toast(format!("Context menu error: {}", e)),
+                                        }
+                                    }
+                                }
+                                if matches(k_hotkey) {
+                                    if !first { settings_divider(ui, pal); }
+                                    first = false;
+                                    settings_row_with_control(
+                                        ui,
+                                        rtl,
+                                        t(lang, "اختصار التشغيل العام", "Global hotkey").as_ref(),
+                                        t(lang, "يستدعي نافذة البحث من أي تطبيق", "Summon BlinkFind from anywhere").as_ref(),
+                                        pal,
+                                        210.0,
+                                        |ui| {
+                                            if rtl {
+                                                if settings_action_btn(ui, t(lang, "تطبيق", "Apply").as_ref(), true, pal).clicked() {
+                                                    let spec = self.hotkey_input.clone();
+                                                    self.apply_new_hotkey(&spec);
+                                                }
+                                                ui.add_space(6.0);
+                                                ui.add_sized(
+                                                    vec2(116.0, 26.0),
+                                                    TextEdit::singleline(&mut self.hotkey_input)
+                                                        .margin(Margin::symmetric(8, 5))
+                                                        .font(FontId::monospace(11.5))
+                                                        .hint_text("Alt+Space"),
+                                                );
+                                            } else {
+                                                ui.add_sized(
+                                                    vec2(116.0, 26.0),
+                                                    TextEdit::singleline(&mut self.hotkey_input)
+                                                        .font(FontId::monospace(11.5))
+                                                        .hint_text("Alt+Space"),
+                                                );
+                                                ui.add_space(6.0);
+                                                if settings_action_btn(ui, t(lang, "تطبيق", "Apply").as_ref(), true, pal).clicked() {
+                                                    let spec = self.hotkey_input.clone();
+                                                    self.apply_new_hotkey(&spec);
+                                                }
+                                            }
+                                            false
+                                        },
+                                    );
+                                    ui.add_space(8.0);
+                                    ui.with_layout(if rtl { Layout::right_to_left(Align::Center) } else { Layout::left_to_right(Align::Center) }, |ui| {
+                                        ui.spacing_mut().item_spacing.x = 6.0;
+                                        for preset in ["Alt+Space", "Ctrl+Space", "Ctrl+Shift+F", "F9"] {
+                                            let active = self.config.hotkey_label.eq_ignore_ascii_case(preset);
+                                            if ui
+                                                .add(
+                                                    egui::Button::new(
+                                                        RichText::new(preset)
+                                                            .monospace()
+                                                            .size(11.0)
+                                                            .color(if active { pal.ice_accent } else { pal.text_secondary }),
+                                                    )
+                                                    .fill(if active { pal.glass_row_selected } else { pal.glass_chip })
+                                                    .stroke(Stroke::new(0.8_f32, if active { pal.ice_accent } else { pal.border_soft }))
+                                                    .corner_radius(CornerRadius::same(6)),
+                                                )
+                                                .clicked()
+                                            {
+                                                self.apply_new_hotkey(preset);
+                                            }
+                                        }
+                                    });
+                                }
+                                if matches(k_shortcuts) {
+                                    if !first { settings_divider(ui, pal); }
+                                    settings_row_with_control(
+                                        ui,
+                                        rtl,
+                                        t(lang, "اختصارات النظام", "Desktop & start shortcuts").as_ref(),
+                                        t(lang, "تحديث أيقونة التطبيق على سطح المكتب وقائمة ابدأ", "Install or refresh Start Menu and Desktop links").as_ref(),
+                                        pal,
+                                        130.0,
+                                        |ui| {
+                                            if settings_action_btn(ui, t(lang, "إنشاء أو تحديث", "Install / update").as_ref(), false, pal).clicked() {
+                                                match install_desktop_and_start_shortcuts(APP_ICON_ICO_BYTES) {
+                                                    Ok(msg) => self.toast(msg),
+                                                    Err(e) => self.toast(e),
+                                                }
+                                            }
+                                            false
+                                        },
+                                    );
+                                    ui.add_space(10.0);
+                                    let shortcuts: &[(&str, &str, &str)] = &[
+                                        (self.config.hotkey_label.as_str(), "إظهار أو إخفاء", "Show / hide"),
+                                        ("Ctrl+Space", "معاينة سريعة", "Quick look"),
+                                        ("Ctrl+Shift+V", "سجل الحافظة", "Clipboard"),
+                                        ("Ctrl+E", "مصغّر أو كامل", "Mini / full"),
+                                        ("Tab", "المعاينة الجانبية", "Preview"),
+                                        ("Ctrl+↵", "فتح في المستكشف", "Explorer"),
+                                    ];
+                                    for chunk in shortcuts.chunks(3) {
+                                        ui.with_layout(if rtl { Layout::right_to_left(Align::Center) } else { Layout::left_to_right(Align::Center) }, |ui| {
+                                            ui.spacing_mut().item_spacing.x = 6.0;
+                                            for (key, ar, en) in chunk {
+                                                egui::Frame::NONE
+                                                    .fill(pal.glass_chip)
+                                                    .stroke(Stroke::new(0.7_f32, pal.border_soft))
+                                                    .corner_radius(CornerRadius::same(6))
+                                                    .inner_margin(Margin::symmetric(8, 4))
+                                                    .show(ui, |ui| {
+                                                        ui.horizontal(|ui| {
+                                                            ui.spacing_mut().item_spacing.x = 6.0;
+                                                            if rtl {
+                                                                ui.label(RichText::new(t(lang, ar, en).as_ref()).size(11.0).color(pal.text_secondary));
+                                                                ui.label(RichText::new(*key).monospace().size(10.5).color(pal.text_strong));
+                                                            } else {
+                                                                ui.label(RichText::new(*key).monospace().size(10.5).color(pal.text_strong));
+                                                                ui.label(RichText::new(t(lang, ar, en).as_ref()).size(11.0).color(pal.text_secondary));
+                                                            }
+                                                        });
+                                                    });
+                                            }
+                                        });
+                                        ui.add_space(6.0);
+                                    }
+                                }
+                            });
+                            ui.add_space(16.0);
+                        }
+
+                        // --- Section 4: Index & Storage ---
+                        let k_status = "index rebuild cache clear storage فهرس فهرسة كاش مسح إعادة";
+                        let k_roots = "indexed folders drives browse مسارات مجلدات أقراص استعراض";
+                        let k_excl = "exclusions exclude ignore patterns استثناء استثناءات تجاهل";
+                        let any_c4 = show_tab(SettingsTab::Index)
+                            && (matches(k_status) || matches(k_roots) || matches(k_excl));
+
+                        if any_c4 {
+                            rendered_any_card = true;
+                            settings_section_card(ui, t(lang, "الفهرس والتخزين", "Index & storage").as_ref(), rtl, pal, |ui| {
+                                let mut first = true;
+                                if matches(k_status) {
+                                    first = false;
+                                    let idx_sub = if rtl {
+                                        shape_rtl(&format!("{} ملف • {} مجلد • {}", compact_count(self.store.len()), compact_count(self.store.dir_spans().len()), self.index_mode.badge())).into_owned()
+                                    } else {
+                                        format!("{} files • {} folders • {}", compact_count(self.store.len()), compact_count(self.store.dir_spans().len()), self.index_mode.badge())
+                                    };
+                                    settings_row_with_control(
+                                        ui,
+                                        rtl,
+                                        t(lang, "حالة الفهرس", "Index status").as_ref(),
+                                        &idx_sub,
+                                        pal,
+                                        210.0,
+                                        |ui| {
+                                            if rtl {
+                                                if settings_action_btn(ui, t(lang, "إعادة الفهرسة", "Rebuild").as_ref(), true, pal).clicked() {
+                                                    self.settings_index_dirty = false;
+                                                    self.indexer.rebuild(self.config.clone());
+                                                    self.toast("جاري إعادة فهرسة الملفات");
+                                                }
+                                                ui.add_space(6.0);
+                                                if settings_action_btn(ui, t(lang, "مسح الكاش", "Clear cache").as_ref(), false, pal).clicked() {
+                                                    let _ = cache::clear_cache();
+                                                    self.settings_index_dirty = false;
+                                                    self.indexer.rebuild(self.config.clone());
+                                                    self.toast("تم مسح الكاش وإعادة الفهرسة");
+                                                }
+                                            } else {
+                                                if settings_action_btn(ui, t(lang, "مسح الكاش", "Clear cache").as_ref(), false, pal).clicked() {
+                                                    let _ = cache::clear_cache();
+                                                    self.settings_index_dirty = false;
+                                                    self.indexer.rebuild(self.config.clone());
+                                                    self.toast("Cache cleared — rebuilding");
+                                                }
+                                                ui.add_space(6.0);
+                                                if settings_action_btn(ui, t(lang, "إعادة الفهرسة", "Rebuild").as_ref(), true, pal).clicked() {
+                                                    self.settings_index_dirty = false;
+                                                    self.indexer.rebuild(self.config.clone());
+                                                    self.toast("Rebuilding index");
+                                                }
+                                            }
+                                            false
+                                        },
+                                    );
+                                    if self.settings_index_dirty {
+                                        ui.add_space(4.0);
+                                        ui.with_layout(if rtl { Layout::right_to_left(Align::Center) } else { Layout::left_to_right(Align::Center) }, |ui| {
+                                            ui.label(
+                                                RichText::new(
+                                                    t(
+                                                        lang,
+                                                        "تم تعديل المسارات أو الاستثناءات، اضغط «إعادة الفهرسة» لتطبيق التغييرات",
+                                                        "Folders or exclusions changed — click Rebuild to apply",
+                                                    )
+                                                    .as_ref(),
+                                                )
+                                                .size(11.0)
+                                                .color(pal.ice_accent),
+                                            );
+                                        });
+                                    }
+                                }
+                                if matches(k_roots) {
+                                    if !first { settings_divider(ui, pal); }
+                                    first = false;
+                                    ui.with_layout(if rtl { Layout::right_to_left(Align::Center) } else { Layout::left_to_right(Align::Center) }, |ui| {
+                                        ui.label(RichText::new(t(lang, "المجلدات المفهرسة (فارغ يعني كل الأقراص المحلية)", "Indexed folders (empty indexes all local drives)").as_ref()).size(12.5).color(pal.text_primary));
+                                    });
+                                    ui.add_space(6.0);
+                                    let mut rem_root = None;
+                                    for (i, r) in self.config.indexed_roots.iter().enumerate() {
+                                        ui.with_layout(if rtl { Layout::right_to_left(Align::Center) } else { Layout::left_to_right(Align::Center) }, |ui| {
+                                            ui.label(RichText::new(r).monospace().size(11.5).color(pal.text_secondary));
+                                            if ui.add(egui::Button::new(RichText::new("×").size(12.0).color(pal.text_muted)).frame(false)).clicked() {
+                                                rem_root = Some(i);
+                                            }
+                                        });
+                                    }
+                                    if let Some(i) = rem_root {
+                                        self.config.indexed_roots.remove(i);
+                                        self.settings_index_dirty = true;
+                                        changed = true;
+                                    }
+                                    ui.with_layout(if rtl { Layout::right_to_left(Align::Center) } else { Layout::left_to_right(Align::Center) }, |ui| {
+                                        let field_w = (ui.available_width() - 168.0).max(120.0);
+                                        ui.add_sized(vec2(field_w, 26.0), TextEdit::singleline(&mut self.new_root_input).hint_text(r"D:\Projects"));
+                                        if settings_action_btn(ui, t(lang, "إضافة", "Add").as_ref(), false, pal).clicked() {
+                                            let v = self.new_root_input.trim().to_string();
+                                            if !v.is_empty() && !self.config.indexed_roots.iter().any(|x| x.eq_ignore_ascii_case(&v)) {
+                                                self.config.indexed_roots.push(v);
+                                                self.new_root_input.clear();
                                                 self.settings_index_dirty = true;
                                                 changed = true;
                                             }
                                         }
-                                    }
-                                });
-                            }
-
-                            if matches(k_excl) {
-                                if !first {
-                                    settings_divider(ui, pal);
-                                }
-                                ui.label(
-                                    RichText::new(
-                                        t(
-                                            lang,
-                                            "أنماط المسارات المستثناة (فارغ = بدون استثناءات)",
-                                            "Excluded Path Patterns (empty = index everything)",
-                                        )
-                                        .as_ref(),
-                                    )
-                                    .size(12.0)
-                                    .color(pal.text_secondary),
-                                );
-                                ui.add_space(4.0);
-                                let mut rem_ex = None;
-                                ui.horizontal_wrapped(|ui| {
-                                    for (i, ex) in self.config.exclusions.iter().enumerate() {
-                                        egui::Frame::NONE
-                                            .fill(pal.meta_box_bg)
-                                            .stroke(Stroke::new(0.8_f32, pal.divider))
-                                            .corner_radius(CornerRadius::same(6))
-                                            .inner_margin(Margin::symmetric(8, 4))
-                                            .show(ui, |ui| {
-                                                ui.horizontal(|ui| {
-                                                    ui.label(
-                                                        RichText::new(ex)
-                                                            .monospace()
-                                                            .size(11.0)
-                                                            .color(pal.text_muted),
-                                                    );
-                                                    if ui
-                                                        .add(
-                                                            egui::Button::new(
-                                                                RichText::new("×")
-                                                                    .size(11.0)
-                                                                    .color(pal.text_muted),
-                                                            )
-                                                            .frame(false),
-                                                        )
-                                                        .clicked()
-                                                    {
-                                                        rem_ex = Some(i);
-                                                    }
-                                                });
-                                            });
-                                    }
-                                });
-                                if let Some(i) = rem_ex {
-                                    self.config.exclusions.remove(i);
-                                    self.settings_index_dirty = true;
-                                    changed = true;
-                                }
-                                ui.horizontal(|ui| {
-                                    let field_w = (ui.available_width() - 78.0).max(120.0);
-                                    ui.add_sized(
-                                        vec2(field_w, 24.0),
-                                        TextEdit::singleline(&mut self.new_excl_input)
-                                            .hint_text(r"\build\"),
-                                    );
-                                    if ui
-                                        .add(
-                                            egui::Button::new(
-                                                RichText::new(t(lang, "إضافة", "Add").as_ref())
-                                                    .size(11.5)
-                                                    .color(pal.text_primary),
-                                            )
-                                            .fill(pal.glass_chip)
-                                            .corner_radius(CornerRadius::same(7)),
-                                        )
-                                        .clicked()
-                                    {
-                                        let v = self.new_excl_input.trim().to_string();
-                                        if !v.is_empty()
-                                            && !self
-                                                .config
-                                                .exclusions
-                                                .iter()
-                                                .any(|x| x.eq_ignore_ascii_case(&v))
-                                        {
-                                            self.config.exclusions.push(v);
-                                            self.new_excl_input.clear();
-                                            self.settings_index_dirty = true;
-                                            changed = true;
+                                        if settings_action_btn(ui, t(lang, "استعراض", "Browse").as_ref(), false, pal).clicked() {
+                                            if let Some(dir) = pick_folder_dialog("Select folder to index in BlinkFind") {
+                                                if !self.config.indexed_roots.iter().any(|x| x.eq_ignore_ascii_case(&dir)) {
+                                                    self.config.indexed_roots.push(dir);
+                                                    self.settings_index_dirty = true;
+                                                    changed = true;
+                                                }
+                                            }
                                         }
+                                    });
+                                }
+                                if matches(k_excl) {
+                                    if !first { settings_divider(ui, pal); }
+                                    ui.with_layout(if rtl { Layout::right_to_left(Align::Center) } else { Layout::left_to_right(Align::Center) }, |ui| {
+                                        ui.label(RichText::new(t(lang, "أنماط المسارات المستثناة (فارغ يعني بدون استثناء)", "Excluded path patterns (empty indexes everything)").as_ref()).size(12.5).color(pal.text_primary));
+                                    });
+                                    ui.add_space(6.0);
+                                    let mut rem_ex = None;
+                                    ui.with_layout(if rtl { Layout::right_to_left(Align::Center) } else { Layout::left_to_right(Align::Center) }, |ui| {
+                                        ui.spacing_mut().item_spacing.x = 6.0;
+                                        for (i, ex) in self.config.exclusions.iter().enumerate() {
+                                            egui::Frame::NONE
+                                                .fill(pal.glass_chip)
+                                                .stroke(Stroke::new(0.7_f32, pal.border_soft))
+                                                .corner_radius(CornerRadius::same(6))
+                                                .inner_margin(Margin::symmetric(8, 3))
+                                                .show(ui, |ui| {
+                                                    ui.horizontal(|ui| {
+                                                        ui.label(RichText::new(ex).monospace().size(11.0).color(pal.text_secondary));
+                                                        if ui.add(egui::Button::new(RichText::new("×").size(11.0).color(pal.text_muted)).frame(false)).clicked() {
+                                                            rem_ex = Some(i);
+                                                        }
+                                                    });
+                                                });
+                                        }
+                                    });
+                                    if let Some(i) = rem_ex {
+                                        self.config.exclusions.remove(i);
+                                        self.settings_index_dirty = true;
+                                        changed = true;
                                     }
-                                });
-                            }
-                        },
-                    );
-                }
+                                    ui.add_space(4.0);
+                                    ui.with_layout(if rtl { Layout::right_to_left(Align::Center) } else { Layout::left_to_right(Align::Center) }, |ui| {
+                                        let field_w = (ui.available_width() - 88.0).max(120.0);
+                                        ui.add_sized(vec2(field_w, 26.0), TextEdit::singleline(&mut self.new_excl_input).hint_text(r"\build\"));
+                                        if settings_action_btn(ui, t(lang, "إضافة", "Add").as_ref(), false, pal).clicked() {
+                                            let v = self.new_excl_input.trim().to_string();
+                                            if !v.is_empty() && !self.config.exclusions.iter().any(|x| x.eq_ignore_ascii_case(&v)) {
+                                                self.config.exclusions.push(v);
+                                                self.new_excl_input.clear();
+                                                self.settings_index_dirty = true;
+                                                changed = true;
+                                            }
+                                        }
+                                    });
+                                }
+                            });
+                            ui.add_space(16.0);
+                        }
 
-                if !rendered_any_card {
-                    ui.add_space(40.0);
-                    ui.vertical_centered(|ui| {
-                        ui.label(
-                            RichText::new(
-                                t(
-                                    lang,
-                                    "لا توجد إعدادات مطابقة لبحثك",
-                                    "No settings match your search",
-                                )
-                                .as_ref(),
-                            )
-                            .size(13.0)
-                            .color(pal.text_muted),
-                        );
+                        // --- Section 5: Updates & About ---
+                        let k_upd = "update updates version about github check تحديث تحديثات اصدار حول";
+                        if show_tab(SettingsTab::Index) && matches(k_upd) {
+                            rendered_any_card = true;
+                            settings_section_card(ui, t(lang, "التحديثات وحول التطبيق", "Updates & about").as_ref(), rtl, pal, |ui| {
+                                let sub = if is_msix_packaged() {
+                                    t(lang, "تُدار التحديثات تلقائياً عبر متجر مايكروسوفت", "Updates are managed automatically by Microsoft Store").into_owned()
+                                } else {
+                                    match &self.updater.status {
+                                        UpdateStatus::Idle => t(lang, "التحديث المباشر من GitHub جاهز", "Direct GitHub updates ready").into_owned(),
+                                        UpdateStatus::Checking => t(lang, "جاري التحقق من التحديثات", "Checking for updates").into_owned(),
+                                        UpdateStatus::UpToDate => t(lang, "تستخدم أحدث إصدار متوفر", "You are on the latest version").into_owned(),
+                                        UpdateStatus::Available(v) => if rtl { shape_rtl(&format!("يتوفر إصدار جديد: v{}", v)).into_owned() } else { format!("New version available: v{}", v) },
+                                        UpdateStatus::Downloading(f) => if rtl { shape_rtl(&format!("جاري التحميل {:.0}%", f * 100.0)).into_owned() } else { format!("Downloading update {:.0}%", f * 100.0) },
+                                        UpdateStatus::Installing => t(lang, "جاري التثبيت وإعادة التشغيل", "Installing and restarting").into_owned(),
+                                        UpdateStatus::Error(e) => e.clone(),
+                                    }
+                                };
+                                let title_v = format!("BlinkFind v{}", CURRENT_VERSION);
+                                settings_row_with_control(
+                                    ui,
+                                    rtl,
+                                    &title_v,
+                                    &sub,
+                                    pal,
+                                    210.0,
+                                    |ui| {
+                                        if !is_msix_packaged() {
+                                            if let Some(info) = self.updater.available.clone() {
+                                                if !matches!(self.updater.status, UpdateStatus::Downloading(_) | UpdateStatus::Installing)
+                                                    && settings_action_btn(ui, t(lang, "تحديث الآن", "Update now").as_ref(), true, pal).clicked()
+                                                {
+                                                    self.updater.install_update(info);
+                                                }
+                                                ui.add_space(6.0);
+                                            }
+                                            if settings_action_btn(ui, t(lang, "فحص التحديثات", "Check now").as_ref(), false, pal).clicked() {
+                                                self.updater.check_in_background(0);
+                                            }
+                                        }
+                                        false
+                                    },
+                                );
+                                if !is_msix_packaged() {
+                                    settings_divider(ui, pal);
+                                    if toggle_row_dir(
+                                        ui,
+                                        rtl,
+                                        t(lang, "التحقق التلقائي عند التشغيل", "Auto-check on startup").as_ref(),
+                                        t(lang, "تنبيه هادئ داخل التطبيق عند صدور نسخة جديدة على GitHub", "Show a quiet banner when a new GitHub release is available").as_ref(),
+                                        &mut self.config.auto_check_updates,
+                                        pal,
+                                    ) {
+                                        changed = true;
+                                    }
+                                }
+                            });
+                            ui.add_space(12.0);
+                        }
+
+                        if !rendered_any_card {
+                            ui.add_space(48.0);
+                            ui.vertical_centered(|ui| {
+                                ui.label(RichText::new(t(lang, "لا توجد إعدادات مطابقة لبحثك", "No settings match your search").as_ref()).size(13.0).color(pal.text_muted));
+                            });
+                        }
                     });
-                }
+                });
             });
 
         if changed {
             let _ = self.config.save();
-            self.needs_search = true;
         }
     }
 
     fn ui_footer(&mut self, ui: &mut Ui, ctx: &egui::Context, pal: &GlacialPalette) {
         let lang = self.config.lang;
+        let rtl = lang == AppLang::Ar;
         ui.add_space(6.0);
         let (frect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
 
@@ -5257,65 +4848,51 @@ impl BlinkFindApp {
         let raw_status = if let Some((ref msg, _)) = self.toast_message {
             msg.clone()
         } else if self.indexing {
-            match lang {
-                AppLang::Ar => format!(
-                    "جاري الفهرسة • {} ملف",
-                    compact_count(live_n)
-                ),
-                AppLang::En => format!(
-                    "Indexing • {} files",
-                    compact_count(live_n)
-                ),
-            }
-        } else if self.query.trim().is_empty()
-            && self.scope == SearchScope::All
-            && self.drive_filter.is_none()
-        {
-            match lang {
-                AppLang::Ar => format!("{} ملف مفهرس", compact_count(self.store.len())),
-                AppLang::En => format!("{} files indexed", compact_count(self.store.len())),
-            }
+            if rtl { format!("جاري الفهرسة • {} ملف", compact_count(live_n)) } else { format!("Indexing • {} files", compact_count(live_n)) }
+        } else if self.query.trim().is_empty() && self.scope == SearchScope::All && self.drive_filter.is_none() {
+            if rtl { format!("{} ملف مفهرس", compact_count(self.store.len())) } else { format!("{} files indexed", compact_count(self.store.len())) }
         } else if self.is_full_mode {
-            match lang {
-                AppLang::Ar => format!(
-                    "{} نتيجة • {}",
-                    self.total_matches,
-                    self.index_mode.badge()
-                ),
-                AppLang::En => format!(
-                    "{} results  •  {}",
-                    self.total_matches,
-                    self.index_mode.badge()
-                ),
-            }
+            if rtl { format!("{} نتيجة • {}", self.total_matches, self.index_mode.badge()) } else { format!("{} results  •  {}", self.total_matches, self.index_mode.badge()) }
+        } else if rtl {
+            format!("{} نتيجة", self.total_matches)
         } else {
-            match lang {
-                AppLang::Ar => format!("{} نتيجة", self.total_matches),
-                AppLang::En => format!("{} results", self.total_matches),
-            }
+            format!("{} results", self.total_matches)
         };
         let status_text = shape_rtl(&raw_status);
 
-        ui.painter().text(
-            pos2(frect.min.x, frect.center().y),
-            egui::Align2::LEFT_CENTER,
-            status_text.as_ref(),
-            FontId::proportional(11.5),
-            pal.text_muted,
-        );
+        if rtl {
+            ui.painter().text(
+                pos2(frect.max.x, frect.center().y),
+                egui::Align2::RIGHT_CENTER,
+                status_text.as_ref(),
+                FontId::proportional(11.5),
+                pal.text_muted,
+            );
+        } else {
+            ui.painter().text(
+                pos2(frect.min.x, frect.center().y),
+                egui::Align2::LEFT_CENTER,
+                status_text.as_ref(),
+                FontId::proportional(11.5),
+                pal.text_muted,
+            );
+        }
 
-        let mut right_ui = ui.new_child(
+        let mut side_ui = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(frect)
-                .layout(Layout::right_to_left(Align::Center)),
+                .layout(if rtl {
+                    Layout::left_to_right(Align::Center)
+                } else {
+                    Layout::right_to_left(Align::Center)
+                }),
         );
 
-        // Quiet AR / EN language switcher
         let next_lang_lbl = match lang {
             AppLang::Ar => "EN",
             AppLang::En => "AR",
         };
-        if right_ui
+        if side_ui
             .add(
                 egui::Button::new(
                     RichText::new(next_lang_lbl)
@@ -5324,7 +4901,7 @@ impl BlinkFindApp {
                 )
                 .frame(false),
             )
-            .on_hover_text("Switch language")
+            .on_hover_text(t(lang, "تغيير اللغة", "Switch language").as_ref())
             .clicked()
         {
             self.config.lang = match self.config.lang {
@@ -5341,7 +4918,7 @@ impl BlinkFindApp {
             (AppLang::En, true) => "Dark".into(),
             (AppLang::En, false) => "Light".into(),
         };
-        if right_ui
+        if side_ui
             .add(
                 egui::Button::new(
                     RichText::new(next_theme_lbl)
@@ -5350,7 +4927,7 @@ impl BlinkFindApp {
                 )
                 .frame(false),
             )
-            .on_hover_text("Switch theme")
+            .on_hover_text(t(lang, "تبديل السمة", "Switch theme").as_ref())
             .clicked()
         {
             self.config.theme = match self.config.theme {
@@ -5367,18 +4944,14 @@ impl BlinkFindApp {
         }
 
         if !self.is_full_mode {
-            let (gr, gresp) = right_ui.allocate_exact_size(vec2(22.0, 20.0), Sense::click());
+            let (gr, gresp) = side_ui.allocate_exact_size(vec2(22.0, 20.0), Sense::click());
             paint_icon_gear(
-                right_ui.painter(),
+                side_ui.painter(),
                 gr.center(),
                 5.6,
-                if gresp.hovered() {
-                    pal.text_strong
-                } else {
-                    pal.text_muted
-                },
+                if gresp.hovered() { pal.text_strong } else { pal.text_muted },
             );
-            if gresp.on_hover_text("Settings").clicked() {
+            if gresp.on_hover_text(t(lang, "الإعدادات", "Settings").as_ref()).clicked() {
                 self.active_overlay = if self.active_overlay == ActiveOverlay::Settings {
                     ActiveOverlay::None
                 } else {
@@ -5386,29 +4959,24 @@ impl BlinkFindApp {
                 };
             }
 
-            let (er, eresp) = right_ui.allocate_exact_size(vec2(22.0, 20.0), Sense::click());
+            let (er, eresp) = side_ui.allocate_exact_size(vec2(22.0, 20.0), Sense::click());
             paint_icon_expand(
-                right_ui.painter(),
+                side_ui.painter(),
                 er.center(),
                 5.0,
-                if eresp.hovered() {
-                    pal.text_strong
-                } else {
-                    pal.text_muted
-                },
+                if eresp.hovered() { pal.text_strong } else { pal.text_muted },
             );
-            if eresp.on_hover_text("Full workspace (Ctrl+E)").clicked() {
+            if eresp.on_hover_text(t(lang, "الوضع الكامل (Ctrl+E)", "Full workspace (Ctrl+E)").as_ref()).clicked() {
                 self.active_overlay = ActiveOverlay::None;
                 self.set_mode(ctx, true);
             }
         } else {
-            // Signature element: quiet hairline keycap shortcut hints
             let pairs: &[(&str, &str)] = match lang {
                 AppLang::Ar => &[
-                    ("Ctrl+E", "مصغّر"),
-                    ("Tab", "معاينة"),
-                    ("Ctrl+↵", "المستكشف"),
                     ("↵", "فتح"),
+                    ("Ctrl+↵", "المستكشف"),
+                    ("Tab", "معاينة"),
+                    ("Ctrl+E", "مصغّر"),
                 ],
                 AppLang::En => &[
                     ("Ctrl+E", "Mini"),
@@ -5417,35 +4985,27 @@ impl BlinkFindApp {
                     ("↵", "Open"),
                 ],
             };
-            right_ui.add_space(12.0);
+            side_ui.add_space(12.0);
             for (k, lbl) in pairs {
                 let lbl_s = shape_rtl(lbl);
-                let g = right_ui.painter().layout_no_wrap(
-                    lbl_s.into_owned(),
-                    FontId::proportional(11.0),
-                    pal.text_muted,
-                );
+                let g = side_ui.painter().layout_no_wrap(lbl_s.into_owned(), FontId::proportional(11.0), pal.text_muted);
                 let kw = {
-                    let kg = right_ui.painter().layout_no_wrap(
-                        (*k).to_owned(),
-                        FontId::monospace(10.0),
-                        pal.text_secondary,
-                    );
+                    let kg = side_ui.painter().layout_no_wrap((*k).to_owned(), FontId::monospace(10.0), pal.text_secondary);
                     (kg.size().x + 10.0).max(18.0)
                 };
                 let total_w = kw + 5.0 + g.size().x + 10.0;
-                let (kr, _) = right_ui.allocate_exact_size(vec2(total_w, 20.0), Sense::hover());
-                let used = paint_keycap(right_ui.painter(), pos2(kr.min.x, kr.center().y), k, pal);
-                right_ui.painter().galley(
-                    pos2(kr.min.x + used + 5.0, kr.center().y - g.size().y * 0.5),
-                    g,
-                    pal.text_muted,
-                );
+                let (kr, _) = side_ui.allocate_exact_size(vec2(total_w, 20.0), Sense::hover());
+                if rtl {
+                    side_ui.painter().galley(pos2(kr.min.x + kw + 5.0, kr.center().y - g.size().y * 0.5), g, pal.text_muted);
+                    paint_keycap(side_ui.painter(), pos2(kr.min.x, kr.center().y), k, pal);
+                } else {
+                    let used = paint_keycap(side_ui.painter(), pos2(kr.min.x, kr.center().y), k, pal);
+                    side_ui.painter().galley(pos2(kr.min.x + used + 5.0, kr.center().y - g.size().y * 0.5), g, pal.text_muted);
+                }
             }
         }
     }
-    /// Compact empty-state view: shows Pinned Favorites & Recent Search Chips ONLY if the user has any,
-    /// otherwise keeps the window clean and serene.
+
     fn ui_empty_with_pins_and_recent(
         &mut self,
         ui: &mut Ui,
@@ -9669,60 +9229,203 @@ impl eframe::App for BlinkFindApp {
     }
 }
 
-fn settings_card(
+fn settings_section_card(
     ui: &mut Ui,
     title: &str,
+    rtl: bool,
     pal: &GlacialPalette,
     content: impl FnOnce(&mut Ui),
 ) {
+    // Quiet muted section label OUTSIDE the card (unslop hierarchy: size + color, not shouting blue bold)
+    ui.with_layout(
+        if rtl { Layout::right_to_left(Align::Center) } else { Layout::left_to_right(Align::Center) },
+        |ui| {
+            ui.add_space(4.0);
+            ui.label(RichText::new(title).font(medium_font(12.0)).color(pal.text_muted));
+        },
+    );
+    ui.add_space(6.0);
     let card_w = ui.available_width();
     egui::Frame::NONE
         .fill(pal.glass_card)
         .stroke(Stroke::new(0.8_f32, pal.divider))
-        .corner_radius(CornerRadius::same(13))
-        .inner_margin(Margin::same(13))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(Margin::symmetric(16, 12))
         .show(ui, |ui| {
-            let body_w = (card_w - 28.0).max(220.0);
+            let body_w = (card_w - 34.0).max(220.0);
             ui.set_min_width(body_w);
             ui.set_max_width(body_w);
-            ui.label(RichText::new(title).font(bold_font(12.5)).color(pal.ice_accent));
-            ui.add_space(6.0);
             content(ui);
         });
 }
 
 fn settings_divider(ui: &mut Ui, pal: &GlacialPalette) {
-    ui.add_space(6.0);
+    ui.add_space(8.0);
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
     ui.painter().line_segment(
         [pos2(r.min.x, r.center().y), pos2(r.max.x, r.center().y)],
         Stroke::new(0.7_f32, pal.divider),
     );
-    ui.add_space(6.0);
+    ui.add_space(8.0);
 }
 
-fn toggle_row(
+fn settings_action_btn(ui: &mut Ui, label: &str, primary: bool, pal: &GlacialPalette) -> egui::Response {
+    ui.add(
+        egui::Button::new(
+            RichText::new(label)
+                .font(medium_font(11.5))
+                .color(if primary { pal.ice_pill_text } else { pal.text_primary }),
+        )
+        .fill(if primary { pal.ice_pill_bg } else { pal.glass_chip })
+        .stroke(Stroke::new(0.7_f32, if primary { pal.ice_pill_bg } else { pal.border_soft }))
+        .corner_radius(CornerRadius::same(7))
+        .min_size(vec2(72.0, 26.0)),
+    )
+}
+
+fn settings_row_with_control(
     ui: &mut Ui,
+    rtl: bool,
+    title: &str,
+    subtitle: &str,
+    pal: &GlacialPalette,
+    control_w: f32,
+    control: impl FnOnce(&mut Ui) -> bool,
+) -> bool {
+    let mut changed = false;
+    let total_w = ui.available_width().max(240.0);
+    let text_max_w = (total_w - control_w - 20.0).max(120.0);
+
+    // Pre-layout text height so multi-line descriptions never clip
+    let title_h = if title.is_empty() { 0.0 } else { 18.0 };
+    let sub_h = if subtitle.is_empty() {
+        0.0
+    } else {
+        let g = ui.painter().layout(
+            subtitle.to_owned(),
+            FontId::proportional(11.5),
+            pal.text_muted,
+            text_max_w,
+        );
+        g.size().y + 2.0
+    };
+    let row_h = (title_h + sub_h + 4.0).max(32.0);
+    let (row_r, _) = ui.allocate_exact_size(vec2(total_w, row_h), Sense::hover());
+
+    let (text_rect, ctrl_rect) = if rtl {
+        (
+            Rect::from_min_max(pos2(row_r.min.x + control_w + 20.0, row_r.min.y), row_r.max),
+            Rect::from_min_max(row_r.min, pos2(row_r.min.x + control_w, row_r.max.y)),
+        )
+    } else {
+        (
+            Rect::from_min_max(row_r.min, pos2(row_r.max.x - control_w - 20.0, row_r.max.y)),
+            Rect::from_min_max(pos2(row_r.max.x - control_w, row_r.min.y), row_r.max),
+        )
+    };
+
+    // Draw title + subtitle pinned EXACTLY to the outer edge (max.x in RTL, min.x in LTR)
+    let mut cur_y = text_rect.center().y - (title_h + sub_h) * 0.5;
+    if !title.is_empty() {
+        let anchor = if rtl { pos2(text_rect.max.x, cur_y + 9.0) } else { pos2(text_rect.min.x, cur_y + 9.0) };
+        let align = if rtl { egui::Align2::RIGHT_CENTER } else { egui::Align2::LEFT_CENTER };
+        ui.painter().text(anchor, align, title, medium_font(13.0), pal.text_primary);
+        cur_y += title_h;
+    }
+    if !subtitle.is_empty() {
+        let g = ui.painter().layout(
+            subtitle.to_owned(),
+            FontId::proportional(11.5),
+            pal.text_muted,
+            text_max_w,
+        );
+        let draw_pos = if rtl {
+            pos2(text_rect.max.x - g.size().x, cur_y + 1.0)
+        } else {
+            pos2(text_rect.min.x, cur_y + 1.0)
+        };
+        ui.painter().galley(draw_pos, g, pal.text_muted);
+    }
+
+    // Draw control pinned EXACTLY to the opposite outer edge (min.x in RTL, max.x in LTR)
+    let mut c_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(ctrl_rect)
+            .layout(if rtl {
+                Layout::left_to_right(Align::Center)
+            } else {
+                Layout::right_to_left(Align::Center)
+            }),
+    );
+    changed |= control(&mut c_ui);
+    changed
+}
+
+fn toggle_row_dir(
+    ui: &mut Ui,
+    rtl: bool,
     title: &str,
     subtitle: &str,
     value: &mut bool,
     pal: &GlacialPalette,
 ) -> bool {
-    let mut changed = false;
-    let text_max_w = (ui.available_width() - 56.0).max(120.0);
-    ui.horizontal(|ui| {
-        ui.vertical(|ui| {
-            ui.set_max_width(text_max_w);
-            ui.label(RichText::new(title).size(13.0).color(pal.text_primary));
-            ui.label(RichText::new(subtitle).size(11.0).color(pal.text_muted));
-        });
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if soft_toggle_switch(ui, value, pal).changed() {
-                changed = true;
+    settings_row_with_control(ui, rtl, title, subtitle, pal, 48.0, |ui| {
+        soft_toggle_switch_dir(ui, value, pal, rtl).changed()
+    })
+}
+
+fn settings_segmented_row(
+    ui: &mut Ui,
+    id_salt: &str,
+    title: &str,
+    subtitle: &str,
+    options: &[(&str, bool)],
+    active_idx: usize,
+    rtl: bool,
+    pal: &GlacialPalette,
+) -> Option<usize> {
+    let mut picked = None;
+    let opt_w = 78.0_f32;
+    let track_w = opt_w * (options.len() as f32) + 6.0;
+    settings_row_with_control(ui, rtl, title, subtitle, pal, track_w + 4.0, |ui| {
+        let (track_rect, _) = ui.allocate_exact_size(vec2(track_w, 30.0), Sense::hover());
+        ui.painter().rect_filled(track_rect, CornerRadius::same(8), pal.glass_chip);
+        let target_visual = if rtl { options.len() - 1 - active_idx } else { active_idx };
+        let anim_pos = ui.ctx().animate_value_with_time(ui.id().with(id_salt), target_visual as f32, 0.16);
+        let pill_rect = Rect::from_min_size(
+            pos2(track_rect.min.x + 3.0 + anim_pos * opt_w, track_rect.min.y + 3.0),
+            vec2(opt_w, 24.0),
+        );
+        ui.painter().rect(
+            pill_rect,
+            CornerRadius::same(6),
+            pal.glass_row_selected,
+            Stroke::new(0.8_f32, pal.border_soft),
+            StrokeKind::Inside,
+        );
+        for (idx, (lbl, is_ar_lbl)) in options.iter().enumerate() {
+            let v_idx = if rtl { options.len() - 1 - idx } else { idx };
+            let r = Rect::from_min_size(
+                pos2(track_rect.min.x + 3.0 + (v_idx as f32) * opt_w, track_rect.min.y + 3.0),
+                vec2(opt_w, 24.0),
+            );
+            let resp = ui.interact(r, ui.id().with((id_salt, idx)), Sense::click());
+            let active = idx == active_idx;
+            let txt = if *is_ar_lbl { shape_rtl(lbl).into_owned() } else { (*lbl).to_string() };
+            ui.painter().text(
+                r.center(),
+                egui::Align2::CENTER_CENTER,
+                txt,
+                if active { medium_font(12.0) } else { FontId::proportional(12.0) },
+                if active { pal.text_strong } else { pal.text_secondary },
+            );
+            if resp.clicked() {
+                picked = Some(idx);
             }
-        });
+        }
+        false
     });
-    changed
+    picked
 }
 
 fn paint_aspect_fit_image(painter: &egui::Painter, bounds: Rect, tex: &egui::TextureHandle) {

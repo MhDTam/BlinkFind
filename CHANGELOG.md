@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.1 — 2026-12-21
+
+### Highlights
+- **Settings Workspace Redesign (`/unslop`)**: Calm two-column drafting-glass layout with quiet sidebar navigation, monochrome vector icons, muted section headings, neutral hairline cards, unified sliding segmented controls (`English | العربية`, `Light | Dark`), and refined non-neon toggle switches.
+- **Full Arabic RTL Mirroring**: Entire Settings workspace (sidebar moves right, labels align right, controls align left, sliders and toggles fill/slide right-to-left, RTL search input), Header (logo & nav mirrored right-to-left), and Footer (status right, shortcuts and controls left) now mirror naturally in Arabic.
+- **Zero-Bleed Opaque Window-Only Screenshots**: Recaptured all 12 documentation/Store screenshots at 100% opacity with clean transparent rounded corners.
+
 ## 1.0.0 — 2026-12-21
 
 ### Highlights

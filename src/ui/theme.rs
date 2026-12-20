@@ -379,50 +379,148 @@ pub fn install_system_fonts(ctx: &Context) {
     ctx.set_fonts(fonts);
 }
 
-/// Smooth animated modern glass toggle switch.
+/// Smooth animated calm drafting-glass toggle switch (supports true RTL slide direction).
+#[allow(dead_code)]
 pub fn soft_toggle_switch(ui: &mut Ui, on: &mut bool, pal: &GlacialPalette) -> Response {
-    let desired_size = vec2(38.0, 21.0);
+    let rtl = ui.layout().main_dir() == egui::Direction::RightToLeft;
+    soft_toggle_switch_dir(ui, on, pal, rtl)
+}
+
+pub fn soft_toggle_switch_dir(
+    ui: &mut Ui,
+    on: &mut bool,
+    pal: &GlacialPalette,
+    rtl: bool,
+) -> Response {
+    let desired_size = vec2(36.0, 20.0);
     let (rect, mut response) = ui.allocate_exact_size(desired_size, Sense::click());
     if response.clicked() {
         *on = !*on;
         response.mark_changed();
     }
 
-    let how_on = ui.ctx().animate_bool_with_time(response.id, *on, 0.18);
+    let how_on = ui.ctx().animate_bool_with_time(response.id, *on, 0.16);
     let track_off = if pal.is_light {
-        Color32::from_rgba_unmultiplied(198, 208, 222, 220)
+        Color32::from_rgba_unmultiplied(15, 23, 42, 32)
     } else {
-        Color32::from_rgba_unmultiplied(16, 40, 52, 185)
+        Color32::from_rgba_unmultiplied(241, 245, 249, 26)
     };
-    let track_on = if pal.is_light {
-        Color32::from_rgb(48, 114, 232)
-    } else {
-        Color32::from_rgba_unmultiplied(120, 224, 246, 220)
-    };
+    let track_on = pal.ice_pill_bg;
     let track_fill = lerp_color(track_off, track_on, how_on);
 
-    let border_col = lerp_color(pal.border_soft, pal.ice_accent, how_on);
+    let border_col = if response.hovered() {
+        lerp_color(pal.border_bright, pal.ice_pill_bg, how_on)
+    } else {
+        lerp_color(pal.border_soft, pal.ice_pill_bg, how_on)
+    };
     ui.painter().rect(
         rect,
-        CornerRadius::same(11),
+        CornerRadius::same(10),
         track_fill,
-        Stroke::new(1.0_f32, border_col),
+        Stroke::new(0.9_f32, border_col),
         StrokeKind::Inside,
     );
 
-    let r = rect.height() * 0.36;
-    let x_min = rect.min.x + r + 3.2;
-    let x_max = rect.max.x - r - 3.2;
-    let thumb_x = lerp_f32(x_min, x_max, how_on);
+    let r = 7.0_f32;
+    let x_left = rect.min.x + r + 3.0;
+    let x_right = rect.max.x - r - 3.0;
+    let thumb_x = if rtl {
+        lerp_f32(x_right, x_left, how_on)
+    } else {
+        lerp_f32(x_left, x_right, how_on)
+    };
+    let center = pos2(thumb_x, rect.center().y);
+    if pal.is_light {
+        ui.painter().circle_filled(
+            pos2(center.x, center.y + 0.8),
+            r + 0.4,
+            Color32::from_rgba_unmultiplied(15, 23, 42, 24),
+        );
+    }
     let thumb_col = if pal.is_light {
         Color32::WHITE
     } else {
-        lerp_color(pal.text_secondary, Color32::WHITE, how_on)
+        lerp_color(Color32::from_rgb(203, 213, 225), Color32::WHITE, how_on)
     };
-    ui.painter()
-        .circle_filled(pos2(thumb_x, rect.center().y), r, thumb_col);
+    ui.painter().circle_filled(center, r, thumb_col);
 
     response
+}
+
+/// Clean hairline horizontal slider supporting true RTL fill direction (right -> left).
+pub fn glass_slider_dir(
+    ui: &mut Ui,
+    value: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    width: f32,
+    rtl: bool,
+    pal: &GlacialPalette,
+) -> Response {
+    let desired = vec2(width, 20.0);
+    let (rect, mut resp) = ui.allocate_exact_size(desired, Sense::click_and_drag());
+    let lo = *range.start();
+    let hi = *range.end();
+    let span = (hi - lo).max(1e-6);
+
+    let pad_x = 8.0_f32;
+    let rail_left = rect.min.x + pad_x;
+    let rail_right = rect.max.x - pad_x;
+    let rail_w = (rail_right - rail_left).max(1.0);
+
+    if resp.clicked() || resp.dragged() {
+        if let Some(pos) = resp.interact_pointer_pos() {
+            let mut t = ((pos.x - rail_left) / rail_w).clamp(0.0, 1.0);
+            if rtl {
+                t = 1.0 - t;
+            }
+            let new_val = lo + t * span;
+            if (new_val - *value).abs() > 1e-5 {
+                *value = new_val;
+                resp.mark_changed();
+            }
+        }
+    }
+
+    let t = ((*value - lo) / span).clamp(0.0, 1.0);
+    let cy = rect.center().y;
+    let rail_h = 4.0_f32;
+    let rail_rect = Rect::from_min_max(pos2(rail_left, cy - rail_h * 0.5), pos2(rail_right, cy + rail_h * 0.5));
+    let track_bg = if pal.is_light {
+        Color32::from_rgba_unmultiplied(15, 23, 42, 24)
+    } else {
+        Color32::from_rgba_unmultiplied(241, 245, 249, 28)
+    };
+    ui.painter().rect_filled(rail_rect, CornerRadius::same(2), track_bg);
+
+    let knob_x = if rtl {
+        rail_right - t * rail_w
+    } else {
+        rail_left + t * rail_w
+    };
+    let fill_rect = if rtl {
+        Rect::from_min_max(pos2(knob_x, rail_rect.min.y), pos2(rail_right, rail_rect.max.y))
+    } else {
+        Rect::from_min_max(pos2(rail_left, rail_rect.min.y), pos2(knob_x, rail_rect.max.y))
+    };
+    if fill_rect.width() > 1.0 {
+        ui.painter().rect_filled(fill_rect, CornerRadius::same(2), pal.ice_accent);
+    }
+
+    let knob_r = if resp.hovered() || resp.dragged() { 7.5 } else { 6.5 };
+    if pal.is_light {
+        ui.painter().circle_filled(
+            pos2(knob_x, cy + 1.0),
+            knob_r + 0.8,
+            Color32::from_rgba_unmultiplied(15, 23, 42, 28),
+        );
+    }
+    ui.painter().circle_filled(pos2(knob_x, cy), knob_r, Color32::WHITE);
+    ui.painter().circle_stroke(
+        pos2(knob_x, cy),
+        knob_r,
+        Stroke::new(1.0_f32, if resp.hovered() || resp.dragged() { pal.ice_accent } else { pal.border_bright }),
+    );
+    resp
 }
 
 /// Computes ultra-smooth continuous-curvature squircle (superellipse) perimeter points
@@ -1012,6 +1110,66 @@ pub fn paint_icon_grid(painter: &Painter, center: Pos2, r: f32, color: Color32) 
             painter.rect_stroke(b, CornerRadius::same(1), s, StrokeKind::Inside);
         }
     }
+}
+
+/// Clean 1.4px stroke monochrome Settings navigation icons (zero emojis).
+pub fn paint_icon_sliders(painter: &Painter, center: Pos2, r: f32, color: Color32) {
+    let s = Stroke::new(1.35_f32, color);
+    let ys = [center.y - r * 0.56, center.y, center.y + r * 0.56];
+    let knobs = [-r * 0.32, r * 0.36, -r * 0.10];
+    for (y, kx) in ys.iter().zip(knobs.iter()) {
+        painter.line_segment([pos2(center.x - r, *y), pos2(center.x + r, *y)], s);
+        painter.circle_filled(pos2(center.x + *kx, *y), 2.1, color);
+    }
+}
+
+pub fn paint_icon_appearance(painter: &Painter, center: Pos2, r: f32, color: Color32) {
+    let s = Stroke::new(1.35_f32, color);
+    painter.circle_stroke(center, r * 0.52, s);
+    for i in 0..8 {
+        let ang = (i as f32) * std::f32::consts::FRAC_PI_4;
+        painter.line_segment(
+            [
+                pos2(center.x + ang.cos() * r * 0.76, center.y + ang.sin() * r * 0.76),
+                pos2(center.x + ang.cos() * r * 1.0, center.y + ang.sin() * r * 1.0),
+            ],
+            s,
+        );
+    }
+}
+
+pub fn paint_icon_search_nav(painter: &Painter, center: Pos2, r: f32, color: Color32) {
+    let s = Stroke::new(1.4_f32, color);
+    let c = pos2(center.x - r * 0.18, center.y - r * 0.18);
+    let cr = r * 0.62;
+    painter.circle_stroke(c, cr, s);
+    painter.line_segment(
+        [pos2(c.x + cr * 0.72, c.y + cr * 0.72), pos2(center.x + r * 0.92, center.y + r * 0.92)],
+        s,
+    );
+}
+
+pub fn paint_icon_system(painter: &Painter, center: Pos2, r: f32, color: Color32) {
+    let s = Stroke::new(1.35_f32, color);
+    let b = Rect::from_center_size(pos2(center.x, center.y - r * 0.12), vec2(r * 1.75, r * 1.25));
+    painter.rect_stroke(b, CornerRadius::same(2), s, StrokeKind::Inside);
+    painter.line_segment([pos2(center.x - r * 0.45, center.y + r * 0.78), pos2(center.x + r * 0.45, center.y + r * 0.78)], s);
+    painter.line_segment([pos2(center.x, center.y + r * 0.50), pos2(center.x, center.y + r * 0.78)], s);
+}
+
+pub fn paint_icon_database(painter: &Painter, center: Pos2, r: f32, color: Color32) {
+    let s = Stroke::new(1.35_f32, color);
+    let w = r * 1.5;
+    let x0 = center.x - w * 0.5;
+    let x1 = center.x + w * 0.5;
+    let top_y = center.y - r * 0.58;
+    let bot_y = center.y + r * 0.58;
+    let top_box = Rect::from_center_size(pos2(center.x, top_y), vec2(w, r * 0.46));
+    painter.rect_stroke(top_box, CornerRadius::same(3), s, StrokeKind::Inside);
+    painter.line_segment([pos2(x0, top_y + r * 0.1), pos2(x0, bot_y)], s);
+    painter.line_segment([pos2(x1, top_y + r * 0.1), pos2(x1, bot_y)], s);
+    painter.line_segment([pos2(x0, center.y + r * 0.08), pos2(x1, center.y + r * 0.08)], s);
+    painter.line_segment([pos2(x0, bot_y), pos2(x1, bot_y)], s);
 }
 
 /// Clean vector icon for catalog item kinds (0=Setting, 1=Tool, 2=App, 3=Command).
