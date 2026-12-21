@@ -376,6 +376,14 @@ pub fn install_system_fonts(ctx: &Context) {
         bold.push("ui_fallback".into());
     }
 
+    // Ensure monospace labels (e.g. Cleaner stats, duplicate metadata, paths) render Arabic glyphs cleanly instead of tofu boxes
+    if has_fallback {
+        let mono = fonts.families.entry(FontFamily::Monospace).or_default();
+        if !mono.iter().any(|n| n == "ui_fallback") {
+            mono.push("ui_fallback".into());
+        }
+    }
+
     ctx.set_fonts(fonts);
 }
 
