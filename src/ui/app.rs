@@ -1401,6 +1401,8 @@ impl BlinkFindApp {
     }
 
     fn ui_search_bar(&mut self, ui: &mut Ui, pal: &GlacialPalette) {
+        let lang = self.config.lang;
+        let rtl = lang == AppLang::Ar;
         let bar_rad = 12;
         let focused_id = Id::new("blinkfind_search_input");
         let is_focused = ui.memory(|m| m.has_focus(focused_id));
@@ -1425,234 +1427,182 @@ impl BlinkFindApp {
             });
 
         frame.show(ui, |ui| {
-            ui.horizontal(|ui| {
-                let (mag_rect, _) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::hover());
-                paint_search_magnifier(
-                    ui.painter(),
-                    mag_rect.center(),
-                    lerp_color(pal.text_muted, pal.ice_accent, focus_t * 0.6),
-                );
+            let bar_w = ui.available_width();
+            let bar_h = 26.0;
+            let (bar_rect, _) = ui.allocate_exact_size(vec2(bar_w, bar_h), Sense::hover());
 
-                let right_reserve = if self.is_full_mode { 156.0 } else { 112.0 };
-                let input_w = (ui.available_width() - right_reserve).max(120.0);
+            let controls_w = if self.is_full_mode {
+                if !self.query.is_empty() { 152.0 } else { 98.0 }
+            } else if !self.query.is_empty() {
+                118.0
+            } else {
+                64.0
+            };
+            let mag_w = 24.0;
 
-                let hint = if self.is_full_mode {
-                    t(
-                        self.config.lang,
-                        "ابحث في الملفات أو التطبيقات أو الإعدادات",
-                        "Search files, apps, or settings",
-                    )
+            let (mag_rect, input_rect, ctrl_rect) = if rtl {
+                (
+                    Rect::from_min_max(pos2(bar_rect.max.x - mag_w, bar_rect.min.y), bar_rect.max),
+                    Rect::from_min_max(pos2(bar_rect.min.x + controls_w + 8.0, bar_rect.min.y), pos2(bar_rect.max.x - mag_w - 6.0, bar_rect.max.y)),
+                    Rect::from_min_max(bar_rect.min, pos2(bar_rect.min.x + controls_w, bar_rect.max.y)),
+                )
+            } else {
+                (
+                    Rect::from_min_max(bar_rect.min, pos2(bar_rect.min.x + mag_w, bar_rect.max.y)),
+                    Rect::from_min_max(pos2(bar_rect.min.x + mag_w + 6.0, bar_rect.min.y), pos2(bar_rect.max.x - controls_w - 8.0, bar_rect.max.y)),
+                    Rect::from_min_max(pos2(bar_rect.max.x - controls_w, bar_rect.min.y), bar_rect.max),
+                )
+            };
+
+            paint_search_magnifier(
+                ui.painter(),
+                mag_rect.center(),
+                lerp_color(pal.text_muted, pal.ice_accent, focus_t * 0.6),
+            );
+
+            // Search input zone
+            let hint = if self.is_full_mode {
+                t(lang, "ابحث في الملفات أو التطبيقات أو الإعدادات", "Search files, apps, or settings")
+            } else {
+                t(lang, "ابحث في الملفات أو الإعدادات", "Search files or settings")
+            };
+            let mut in_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(input_rect)
+                    .layout(if rtl { Layout::right_to_left(Align::Center) } else { Layout::left_to_right(Align::Center) }),
+            );
+            let has_ar = contains_arabic(&self.query);
+            let te_font = FontId::proportional(15.5);
+            let te = if has_ar {
+                let resp = in_ui
+                    .scope(|ui| {
+                        let vis = ui.visuals_mut();
+                        vis.text_cursor.stroke = Stroke::NONE;
+                        vis.selection.bg_fill = Color32::TRANSPARENT;
+                        vis.selection.stroke = Stroke::NONE;
+                        ui.add_sized(
+                            input_rect.size(),
+                            TextEdit::singleline(&mut self.query)
+                                .id(focused_id)
+                                .frame(false)
+                                .horizontal_align(if rtl { Align::Max } else { Align::Min })
+                                .font(te_font.clone())
+                                .text_color(Color32::TRANSPARENT)
+                                .hint_text(RichText::new(hint.as_ref()).color(pal.text_muted)),
+                        )
+                    })
+                    .inner;
+                let shaped = shape_rtl(&self.query).into_owned();
+                let galley = ui.painter().layout_no_wrap(shaped, te_font, pal.text_strong);
+                let clip = ui.painter().with_clip_rect(resp.rect);
+                let text_y = resp.rect.center().y - galley.size().y * 0.5;
+                let text_x = if rtl {
+                    (resp.rect.max.x - 4.0 - galley.size().x).max(resp.rect.min.x)
                 } else {
-                    t(
-                        self.config.lang,
-                        "ابحث في الملفات أو الإعدادات",
-                        "Search files or settings",
-                    )
+                    resp.rect.min.x + 2.0
                 };
-                let has_ar = contains_arabic(&self.query);
-                let te_font = FontId::proportional(15.5);
-                let te = if has_ar {
-                    // Render native TextEdit invisibly underneath (preserves 100% native Windows Arabic keyboard,
-                    // IME, Backspace, Ctrl+A/C/V, Undo!), then paint properly shaped, connected RTL Arabic on top!
-                    let resp = ui
-                        .scope(|ui| {
-                            let vis = ui.visuals_mut();
-                            vis.text_cursor.stroke = Stroke::NONE;
-                            vis.selection.bg_fill = Color32::TRANSPARENT;
-                            vis.selection.stroke = Stroke::NONE;
-                            ui.add_sized(
-                                vec2(input_w, 26.0),
-                                TextEdit::singleline(&mut self.query)
-                                    .id(focused_id)
-                                    .frame(false)
-                                    .font(te_font.clone())
-                                    .text_color(Color32::TRANSPARENT)
-                                    .hint_text(RichText::new(hint.as_ref()).color(pal.text_muted)),
-                            )
-                        })
-                        .inner;
-                    let shaped = shape_rtl(&self.query).into_owned();
-                    let galley = ui.painter().layout_no_wrap(
-                        shaped,
-                        te_font,
-                        pal.text_strong,
-                    );
-                    let clip = ui.painter().with_clip_rect(resp.rect);
-                    let align_rtl = self.config.lang == AppLang::Ar;
-                    let text_y = resp.rect.center().y - galley.size().y * 0.5;
-                    let text_x = if align_rtl {
-                        (resp.rect.max.x - 4.0 - galley.size().x).max(resp.rect.min.x)
-                    } else {
-                        resp.rect.min.x + 2.0
-                    };
-                    // Soft selection tint if user selected text (e.g. Ctrl+A)
-                    if let Some(state) = egui::TextEdit::load_state(ui.ctx(), focused_id) {
-                        if let Some(cr) = state.cursor.char_range() {
-                            if cr.primary.index != cr.secondary.index {
-                                let sel_rect = Rect::from_min_size(
-                                    pos2(text_x - 2.0, text_y - 1.0),
-                                    vec2(galley.size().x + 4.0, galley.size().y + 2.0),
-                                );
-                                clip.rect_filled(
-                                    sel_rect,
-                                    CornerRadius::same(4),
-                                    Color32::from_rgba_unmultiplied(
-                                        pal.ice_accent.r(),
-                                        pal.ice_accent.g(),
-                                        pal.ice_accent.b(),
-                                        48,
-                                    ),
-                                );
-                            }
-                        }
-                    }
-                    clip.galley(pos2(text_x, text_y), galley.clone(), pal.text_strong);
-                    // Crisp blinking RTL caret on the LEFT edge (the true Arabic insertion side!)
-                    if resp.has_focus() {
-                        let t_now = ui.input(|i| i.time);
-                        if (t_now * 2.0) as u64 % 2 == 0 {
-                            let cx = (text_x - 1.5).max(resp.rect.min.x + 1.0);
-                            clip.line_segment(
-                                [
-                                    pos2(cx, resp.rect.center().y - 9.0),
-                                    pos2(cx, resp.rect.center().y + 9.0),
-                                ],
-                                Stroke::new(1.5_f32, pal.ice_accent),
+                if let Some(state) = egui::TextEdit::load_state(ui.ctx(), focused_id) {
+                    if let Some(cr) = state.cursor.char_range() {
+                        if cr.primary.index != cr.secondary.index {
+                            let sel_rect = Rect::from_min_size(
+                                pos2(text_x - 2.0, text_y - 1.0),
+                                vec2(galley.size().x + 4.0, galley.size().y + 2.0),
+                            );
+                            clip.rect_filled(
+                                sel_rect,
+                                CornerRadius::same(4),
+                                Color32::from_rgba_unmultiplied(pal.ice_accent.r(), pal.ice_accent.g(), pal.ice_accent.b(), 48),
                             );
                         }
-                        ui.ctx().request_repaint_after(std::time::Duration::from_millis(450));
                     }
-                    resp
+                }
+                clip.galley(pos2(text_x, text_y), galley.clone(), pal.text_strong);
+                if resp.has_focus() {
+                    let t_now = ui.input(|i| i.time);
+                    if (t_now * 2.0) as u64 % 2 == 0 {
+                        let cx = (text_x - 1.5).max(resp.rect.min.x + 1.0);
+                        clip.line_segment(
+                            [pos2(cx, resp.rect.center().y - 9.0), pos2(cx, resp.rect.center().y + 9.0)],
+                            Stroke::new(1.5_f32, pal.ice_accent),
+                        );
+                    }
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(450));
+                }
+                resp
+            } else {
+                in_ui.add_sized(
+                    input_rect.size(),
+                    TextEdit::singleline(&mut self.query)
+                        .id(focused_id)
+                        .frame(false)
+                        .horizontal_align(if rtl { Align::Max } else { Align::Min })
+                        .font(te_font)
+                        .text_color(pal.text_strong)
+                        .hint_text(RichText::new(hint.as_ref()).color(pal.text_muted)),
+                )
+            };
+            if self.focus_search_box {
+                te.request_focus();
+                self.focus_search_box = false;
+            }
+            if te.changed() {
+                let ql = self.query.trim().to_ascii_lowercase();
+                if ql == "cb:" || ql == "clip:" {
+                    self.query.clear();
+                    self.active_overlay = ActiveOverlay::Clipboard;
                 } else {
-                    ui.add_sized(
-                        vec2(input_w, 26.0),
-                        TextEdit::singleline(&mut self.query)
-                            .id(focused_id)
-                            .frame(false)
-                            .font(te_font)
-                            .text_color(pal.text_strong)
-                            .hint_text(RichText::new(hint.as_ref()).color(pal.text_muted)),
+                    self.needs_search = true;
+                    self.selected_row = 0;
+                }
+            }
+
+            // End controls zone (LEFT in Arabic RTL, RIGHT in English LTR)
+            let mut c_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(ctrl_rect)
+                    .layout(if rtl { Layout::left_to_right(Align::Center) } else { Layout::right_to_left(Align::Center) }),
+            );
+
+            let speed_str = format!("{:.1} ms", self.last_elapsed_ms);
+            let (pill_rect, _) = c_ui.allocate_exact_size(vec2(56.0, 22.0), Sense::hover());
+            paint_cyan_pill_glow(c_ui.painter(), pill_rect, pal.is_light);
+            c_ui.painter().rect(pill_rect, CornerRadius::same(6), pal.latency_pill_bg, Stroke::new(0.8_f32, pal.border_soft), StrokeKind::Inside);
+            c_ui.painter().text(pill_rect.center(), egui::Align2::CENTER_CENTER, speed_str, FontId::monospace(10.5), pal.latency_pill_text);
+
+            if self.is_full_mode {
+                let regex_btn = c_ui.add(
+                    egui::Button::new(
+                        RichText::new(".*")
+                            .font(FontId::monospace(11.0))
+                            .color(if self.regex_mode { pal.ice_pill_text } else { pal.text_muted }),
                     )
-                };
-                if self.focus_search_box {
-                    te.request_focus();
-                    self.focus_search_box = false;
+                    .fill(if self.regex_mode { pal.ice_pill_bg } else { Color32::TRANSPARENT })
+                    .stroke(Stroke::new(0.8_f32, if self.regex_mode { Color32::TRANSPARENT } else { pal.border_soft }))
+                    .corner_radius(CornerRadius::same(6))
+                    .min_size(vec2(26.0, 22.0)),
+                );
+                if regex_btn.on_hover_text(t(lang, "وضع التعبير النمطي", "Regex mode").as_ref()).clicked() {
+                    self.regex_mode = !self.regex_mode;
+                    self.needs_search = true;
                 }
-                if te.changed() {
-                    let ql = self.query.trim().to_ascii_lowercase();
-                    if ql == "cb:" || ql == "clip:" {
-                        self.query.clear();
-                        self.active_overlay = ActiveOverlay::Clipboard;
-                    } else {
-                        self.needs_search = true;
-                        self.selected_row = 0;
-                    }
+            }
+
+            if !self.query.is_empty() {
+                let (xr, xresp) = c_ui.allocate_exact_size(vec2(22.0, 22.0), Sense::click());
+                paint_icon_close(c_ui.painter(), xr.center(), 4.2, if xresp.hovered() { pal.text_strong } else { pal.text_muted });
+                if xresp.on_hover_text(t(lang, "مسح البحث", "Clear search").as_ref()).clicked() {
+                    self.query.clear();
+                    self.needs_search = true;
+                    self.focus_search_box = true;
                 }
 
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    // Signature element: quiet monospace latency readout (zero glow, zero emoji).
-                    let speed_str = format!("{:.1} ms", self.last_elapsed_ms);
-                    let pill_w = 56.0;
-                    let pill_h = 22.0;
-                    let (pill_rect, _) =
-                        ui.allocate_exact_size(vec2(pill_w, pill_h), Sense::hover());
-                    paint_cyan_pill_glow(ui.painter(), pill_rect, pal.is_light);
-                    ui.painter().rect(
-                        pill_rect,
-                        CornerRadius::same(6),
-                        pal.latency_pill_bg,
-                        Stroke::new(0.8_f32, pal.border_soft),
-                        StrokeKind::Inside,
-                    );
-                    ui.painter().text(
-                        pill_rect.center(),
-                        egui::Align2::CENTER_CENTER,
-                        speed_str,
-                        FontId::monospace(10.5),
-                        pal.latency_pill_text,
-                    );
-
-                    if self.is_full_mode {
-                        let regex_btn = ui.add(
-                            egui::Button::new(
-                                RichText::new(".*")
-                                    .font(FontId::monospace(11.0))
-                                    .color(if self.regex_mode {
-                                        pal.ice_pill_text
-                                    } else {
-                                        pal.text_muted
-                                    }),
-                            )
-                            .fill(if self.regex_mode {
-                                pal.ice_pill_bg
-                            } else {
-                                Color32::TRANSPARENT
-                            })
-                            .stroke(Stroke::new(
-                                0.8_f32,
-                                if self.regex_mode {
-                                    Color32::TRANSPARENT
-                                } else {
-                                    pal.border_soft
-                                },
-                            ))
-                            .corner_radius(CornerRadius::same(6))
-                            .min_size(vec2(26.0, 22.0)),
-                        );
-                        if regex_btn.on_hover_text("Regex mode").clicked() {
-                            self.regex_mode = !self.regex_mode;
-                            self.needs_search = true;
-                        }
-                    }
-
-                    if !self.query.is_empty() {
-                        let (xr, xresp) =
-                            ui.allocate_exact_size(vec2(22.0, 22.0), Sense::click());
-                        paint_icon_close(
-                            ui.painter(),
-                            xr.center(),
-                            4.2,
-                            if xresp.hovered() {
-                                pal.text_strong
-                            } else {
-                                pal.text_muted
-                            },
-                        );
-                        if xresp.on_hover_text("Clear search").clicked() {
-                            self.query.clear();
-                            self.needs_search = true;
-                            self.focus_search_box = true;
-                        }
-
-                        let (sr, sresp) =
-                            ui.allocate_exact_size(vec2(22.0, 22.0), Sense::click());
-                        paint_icon_star(
-                            ui.painter(),
-                            sr.center(),
-                            5.8,
-                            if sresp.hovered() {
-                                pal.ice_accent
-                            } else {
-                                pal.text_muted
-                            },
-                        );
-                        if sresp
-                            .on_hover_text(
-                                t(
-                                    self.config.lang,
-                                    "حفظ كمجموعة ذكية",
-                                    "Save collection",
-                                )
-                                .as_ref(),
-                            )
-                            .clicked()
-                        {
-                            self.save_col_name = self.query.trim().chars().take(22).collect();
-                            self.save_col_open = true;
-                        }
-                    }
-                });
-            });
+                let (sr, sresp) = c_ui.allocate_exact_size(vec2(22.0, 22.0), Sense::click());
+                paint_icon_star(c_ui.painter(), sr.center(), 5.8, if sresp.hovered() { pal.ice_accent } else { pal.text_muted });
+                if sresp.on_hover_text(t(lang, "حفظ كمجموعة ذكية", "Save collection").as_ref()).clicked() {
+                    self.save_col_name = self.query.trim().chars().take(22).collect();
+                    self.save_col_open = true;
+                }
+            }
         });
     }
 
@@ -1663,7 +1613,15 @@ impl BlinkFindApp {
         let lang = self.config.lang;
         let mut target_tab_rect: Option<Rect> = None;
 
-        let strip_resp = ui.horizontal(|ui| {
+        let rtl = lang == AppLang::Ar;
+        let strip_resp = ui.allocate_ui_with_layout(
+            vec2(ui.available_width(), 32.0),
+            if rtl {
+                Layout::right_to_left(Align::Center)
+            } else {
+                Layout::left_to_right(Align::Center)
+            },
+            |ui| {
             let sort_fields: &[SortField] = &[
                 SortField::Relevance,
                 SortField::Recent,
@@ -1676,7 +1634,7 @@ impl BlinkFindApp {
             let pad = 3.0;
             let track_w = (sort_fields.len() as f32) * slot_w + pad * 2.0;
 
-            // Single shared segmented track — prevents any border flashing or button jumping!
+            // Single shared segmented track — mirrors seamlessly in Arabic RTL!
             let (track_rect, _) = ui.allocate_exact_size(vec2(track_w, track_h), Sense::hover());
             ui.painter().rect(
                 track_rect,
@@ -1686,15 +1644,15 @@ impl BlinkFindApp {
                 StrokeKind::Inside,
             );
 
-            // Compute active target slot rect deterministically (independent of arrow/font width!)
             let active_idx = sort_fields
                 .iter()
                 .position(|&f| f == self.sort_field)
                 .unwrap_or(0);
+            let active_visual = if rtl { sort_fields.len() - 1 - active_idx } else { active_idx };
             let slot_top = track_rect.min.y + pad;
             let slot_h = track_h - pad * 2.0;
             let exact_target = Rect::from_min_size(
-                pos2(track_rect.min.x + pad + (active_idx as f32) * slot_w, slot_top),
+                pos2(track_rect.min.x + pad + (active_visual as f32) * slot_w, slot_top),
                 vec2(slot_w, slot_h),
             );
             target_tab_rect = Some(exact_target);
@@ -1723,8 +1681,9 @@ impl BlinkFindApp {
 
             // Render fixed-width interactive slots on top (zero horizontal shifting ever!)
             for (i, &field) in sort_fields.iter().enumerate() {
+                let visual_i = if rtl { sort_fields.len() - 1 - i } else { i };
                 let sr = Rect::from_min_size(
-                    pos2(track_rect.min.x + pad + (i as f32) * slot_w, slot_top),
+                    pos2(track_rect.min.x + pad + (visual_i as f32) * slot_w, slot_top),
                     vec2(slot_w, slot_h),
                 );
                 let resp = ui.interact(sr, Id::new(("sort_seg", field)), Sense::click());
@@ -1754,7 +1713,7 @@ impl BlinkFindApp {
                 );
                 let base_name = sort_label(lang, field, true);
                 let label = shape_rtl(base_name.as_ref()).into_owned();
-                let x_shift = if active { -4.5 } else { 0.0 };
+                let x_shift = if active { if rtl { 4.5 } else { -4.5 } } else { 0.0 };
                 ui.painter().text(
                     pos2(sr.center().x + x_shift, sr.center().y),
                     egui::Align2::CENTER_CENTER,
@@ -1768,8 +1727,9 @@ impl BlinkFindApp {
                 );
                 if active {
                     let arrow = if self.sort_desc { "↓" } else { "↑" };
+                    let ax = if rtl { sr.min.x + 9.0 } else { sr.max.x - 9.0 };
                     ui.painter().text(
-                        pos2(sr.max.x - 9.0, sr.center().y),
+                        pos2(ax, sr.center().y),
                         egui::Align2::CENTER_CENTER,
                         arrow,
                         FontId::proportional(10.5),
@@ -1791,8 +1751,8 @@ impl BlinkFindApp {
                 }
             }
 
-            // Right-side controls: compact Drive selector in Mini Mode, View/Preview controls in Full Mode
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            // End-side controls (LEFT in Arabic RTL, RIGHT in English LTR)
+            ui.with_layout(if rtl { Layout::left_to_right(Align::Center) } else { Layout::right_to_left(Align::Center) }, |ui| {
                 if !self.is_full_mode {
                     let cur_drv_lbl = match self.drive_filter {
                         Some(ref d) => d.clone(),
@@ -1827,8 +1787,8 @@ impl BlinkFindApp {
                         StrokeKind::Inside,
                     );
                     ui.painter().text(
-                        pos2(drv_r.min.x + 11.0, drv_r.center().y),
-                        egui::Align2::LEFT_CENTER,
+                        pos2(if rtl { drv_r.max.x - 11.0 } else { drv_r.min.x + 11.0 }, drv_r.center().y),
+                        if rtl { egui::Align2::RIGHT_CENTER } else { egui::Align2::LEFT_CENTER },
                         &cur_drv_lbl,
                         medium_font(11.5),
                         if drv_active {
@@ -1838,7 +1798,7 @@ impl BlinkFindApp {
                         },
                     );
                     // Crisp pure-vector downward chevron (never missing-glyph `?`!)
-                    let cx = drv_r.max.x - 12.0;
+                    let cx = if rtl { drv_r.min.x + 12.0 } else { drv_r.max.x - 12.0 };
                     let cy = drv_r.center().y + 0.5;
                     let ch_col = if drv_active {
                         pal.ice_accent
@@ -1917,8 +1877,8 @@ impl BlinkFindApp {
                         StrokeKind::Inside,
                     );
                     ui.painter().text(
-                        pos2(type_r.min.x + 11.0, type_r.center().y),
-                        egui::Align2::LEFT_CENTER,
+                        pos2(if rtl { type_r.max.x - 11.0 } else { type_r.min.x + 11.0 }, type_r.center().y),
+                        if rtl { egui::Align2::RIGHT_CENTER } else { egui::Align2::LEFT_CENTER },
                         cur_type_lbl,
                         medium_font(11.5),
                         if type_active {
@@ -1927,7 +1887,7 @@ impl BlinkFindApp {
                             pal.text_secondary
                         },
                     );
-                    let tcx = type_r.max.x - 12.0;
+                    let tcx = if rtl { type_r.min.x + 12.0 } else { type_r.max.x - 12.0 };
                     let tcy = type_r.center().y + 0.5;
                     let tch_s = Stroke::new(
                         1.4_f32,
@@ -2117,7 +2077,8 @@ impl BlinkFindApp {
                         ui.set_max_width(sidebar_w - 24.0);
                         ui.spacing_mut().item_spacing.y = 1.5;
                         ScrollArea::vertical().id_salt("sidebar_scroll").show(ui, |ui| {
-                            ui.vertical(|ui| {
+                            let rtl = self.config.lang == AppLang::Ar;
+                            ui.with_layout(Layout::top_down(if rtl { Align::Max } else { Align::Min }), |ui| {
                                 ui.label(
                                     RichText::new(t(self.config.lang, "النطاقات", "Scopes").as_ref())
                                         .font(medium_font(11.5))
@@ -2185,43 +2146,38 @@ impl BlinkFindApp {
                                         ui.painter().rect_filled(rect, CornerRadius::same(7), bg);
                                     }
                                     if active {
+                                        let bx = if rtl { rect.max.x - 4.5 } else { rect.min.x + 2.0 };
                                         let bar = Rect::from_min_size(
-                                            pos2(rect.min.x + 2.0, rect.min.y + 6.0),
+                                            pos2(bx, rect.min.y + 6.0),
                                             vec2(2.5, rect.height() - 12.0),
                                         );
-                                        ui.painter().rect_filled(
-                                            bar,
-                                            CornerRadius::same(2),
-                                            pal.ice_accent,
-                                        );
+                                        ui.painter().rect_filled(bar, CornerRadius::same(2), pal.ice_accent);
                                     }
 
+                                    let (lx, lalign) = if rtl {
+                                        (rect.max.x - 12.0, egui::Align2::RIGHT_CENTER)
+                                    } else {
+                                        (rect.min.x + 12.0, egui::Align2::LEFT_CENTER)
+                                    };
                                     ui.painter().text(
-                                        pos2(rect.min.x + 12.0, rect.center().y),
-                                        egui::Align2::LEFT_CENTER,
+                                        pos2(lx, rect.center().y),
+                                        lalign,
                                         scope_label(self.config.lang, sc).as_ref(),
-                                        if active {
-                                            medium_font(12.5)
-                                        } else {
-                                            FontId::proportional(12.5)
-                                        },
-                                        if active {
-                                            pal.text_strong
-                                        } else {
-                                            pal.text_secondary
-                                        },
+                                        if active { medium_font(12.5) } else { FontId::proportional(12.5) },
+                                        if active { pal.text_strong } else { pal.text_secondary },
                                     );
                                     if let Some(c) = count {
+                                        let (cx, calign) = if rtl {
+                                            (rect.min.x + 8.0, egui::Align2::LEFT_CENTER)
+                                        } else {
+                                            (rect.max.x - 8.0, egui::Align2::RIGHT_CENTER)
+                                        };
                                         ui.painter().text(
-                                            pos2(rect.max.x - 8.0, rect.center().y),
-                                            egui::Align2::RIGHT_CENTER,
+                                            pos2(cx, rect.center().y),
+                                            calign,
                                             compact_count(c),
                                             FontId::monospace(10.5),
-                                            if active {
-                                                pal.text_primary
-                                            } else {
-                                                pal.text_muted
-                                            },
+                                            if active { pal.text_primary } else { pal.text_muted },
                                         );
                                     }
                                     if resp.clicked() {
@@ -2241,13 +2197,13 @@ impl BlinkFindApp {
                                 );
                                 ui.add_space(3.0);
 
-                                ui.horizontal_wrapped(|ui| {
+                                ui.with_layout(if rtl { Layout::right_to_left(Align::Min).with_main_wrap(true) } else { Layout::left_to_right(Align::Min).with_main_wrap(true) }, |ui| {
                                     ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
                                     let all_active = self.drive_filter.is_none();
                                     if ui
                                         .add(
                                             egui::Button::new(
-                                                RichText::new("All").size(11.0).color(
+                                                RichText::new(t(self.config.lang, "الكل", "All").as_ref()).size(11.0).color(
                                                     if all_active {
                                                         pal.text_strong
                                                     } else {
@@ -2323,7 +2279,7 @@ impl BlinkFindApp {
                                     .color(pal.text_muted),
                                 );
                                 ui.add_space(3.0);
-                                ui.horizontal_wrapped(|ui| {
+                                ui.with_layout(if rtl { Layout::right_to_left(Align::Min).with_main_wrap(true) } else { Layout::left_to_right(Align::Min).with_main_wrap(true) }, |ui| {
                                     ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
                                     let lang = self.config.lang;
                                     for (ar, en, snippet) in [
@@ -2383,7 +2339,7 @@ impl BlinkFindApp {
                                             );
                                         }
                                         let x_rect = Rect::from_center_size(
-                                            pos2(row_r.max.x - 11.0, row_r.center().y),
+                                            pos2(if rtl { row_r.min.x + 11.0 } else { row_r.max.x - 11.0 }, row_r.center().y),
                                             vec2(18.0, 18.0),
                                         );
                                         let x_resp = ui.interact(
@@ -2392,8 +2348,8 @@ impl BlinkFindApp {
                                             Sense::click(),
                                         );
                                         ui.painter().text(
-                                            pos2(row_r.min.x + 8.0, row_r.center().y),
-                                            egui::Align2::LEFT_CENTER,
+                                            pos2(if rtl { row_r.max.x - 8.0 } else { row_r.min.x + 8.0 }, row_r.center().y),
+                                            if rtl { egui::Align2::RIGHT_CENTER } else { egui::Align2::LEFT_CENTER },
                                             shape_rtl(&col.name).as_ref(),
                                             FontId::proportional(11.5),
                                             if row_resp.hovered() {
@@ -2443,27 +2399,15 @@ impl BlinkFindApp {
             let lang = self.config.lang;
             let (hdr_rect, _) =
                 ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
-            ui.painter().text(
-                pos2(hdr_rect.min.x + 52.0, hdr_rect.center().y),
-                egui::Align2::LEFT_CENTER,
-                t(lang, "الاسم والمجلد", "Name & folder").as_ref(),
-                medium_font(11.0),
-                pal.text_muted,
-            );
-            ui.painter().text(
-                pos2(hdr_rect.max.x - 104.0, hdr_rect.center().y),
-                egui::Align2::RIGHT_CENTER,
-                t(lang, "آخر تعديل", "Modified").as_ref(),
-                medium_font(11.0),
-                pal.text_muted,
-            );
-            ui.painter().text(
-                pos2(hdr_rect.max.x - 12.0, hdr_rect.center().y),
-                egui::Align2::RIGHT_CENTER,
-                t(lang, "الحجم", "Size").as_ref(),
-                medium_font(11.0),
-                pal.text_muted,
-            );
+            if lang == AppLang::Ar {
+                ui.painter().text(pos2(hdr_rect.max.x - 52.0, hdr_rect.center().y), egui::Align2::RIGHT_CENTER, t(lang, "الاسم والمجلد", "Name & folder").as_ref(), medium_font(11.0), pal.text_muted);
+                ui.painter().text(pos2(hdr_rect.min.x + 104.0, hdr_rect.center().y), egui::Align2::LEFT_CENTER, t(lang, "آخر تعديل", "Modified").as_ref(), medium_font(11.0), pal.text_muted);
+                ui.painter().text(pos2(hdr_rect.min.x + 12.0, hdr_rect.center().y), egui::Align2::LEFT_CENTER, t(lang, "الحجم", "Size").as_ref(), medium_font(11.0), pal.text_muted);
+            } else {
+                ui.painter().text(pos2(hdr_rect.min.x + 52.0, hdr_rect.center().y), egui::Align2::LEFT_CENTER, t(lang, "الاسم والمجلد", "Name & folder").as_ref(), medium_font(11.0), pal.text_muted);
+                ui.painter().text(pos2(hdr_rect.max.x - 104.0, hdr_rect.center().y), egui::Align2::RIGHT_CENTER, t(lang, "آخر تعديل", "Modified").as_ref(), medium_font(11.0), pal.text_muted);
+                ui.painter().text(pos2(hdr_rect.max.x - 12.0, hdr_rect.center().y), egui::Align2::RIGHT_CENTER, t(lang, "الحجم", "Size").as_ref(), medium_font(11.0), pal.text_muted);
+            }
             ui.painter().line_segment(
                 [
                     pos2(hdr_rect.min.x, hdr_rect.max.y),
@@ -2645,39 +2589,70 @@ impl BlinkFindApp {
                             vec2(ui.available_width(), 24.0),
                             Sense::hover(),
                         );
-                        ui.painter().text(
-                            pos2(hr.min.x + 8.0, hr.center().y + 1.0),
-                            egui::Align2::LEFT_CENTER,
-                            g_lbl.as_ref(),
-                            medium_font(11.5),
-                            pal.text_muted,
-                        );
+                        let g_rtl = lang_for_grp == AppLang::Ar;
                         let cnt_s = format!("{}", g_cnt);
                         let cnt_w = 24.0 + (cnt_s.len() as f32) * 5.0;
                         let lbl_w = ui.painter().layout_no_wrap(
-                            g_lbl.into_owned(),
+                            g_lbl.as_ref().to_owned(),
                             medium_font(11.5),
                             pal.text_muted,
                         ).size().x;
-                        let pill_r = Rect::from_min_size(
-                            pos2(hr.min.x + 14.0 + lbl_w, hr.center().y - 7.5),
-                            vec2(cnt_w - 8.0, 15.0),
-                        );
-                        ui.painter().rect_filled(pill_r, CornerRadius::same(7), pal.glass_chip);
-                        ui.painter().text(
-                            pill_r.center(),
-                            egui::Align2::CENTER_CENTER,
-                            cnt_s,
-                            FontId::monospace(9.5),
-                            pal.text_muted,
-                        );
-                        ui.painter().line_segment(
-                            [
-                                pos2(pill_r.max.x + 8.0, hr.center().y + 1.0),
+                        if g_rtl {
+                            ui.painter().text(
                                 pos2(hr.max.x - 8.0, hr.center().y + 1.0),
-                            ],
-                            Stroke::new(0.7_f32, pal.divider),
-                        );
+                                egui::Align2::RIGHT_CENTER,
+                                g_lbl.as_ref(),
+                                medium_font(11.5),
+                                pal.text_muted,
+                            );
+                            let pw = cnt_w - 8.0;
+                            let pill_r = Rect::from_min_size(
+                                pos2(hr.max.x - 14.0 - lbl_w - pw, hr.center().y - 7.5),
+                                vec2(pw, 15.0),
+                            );
+                            ui.painter().rect_filled(pill_r, CornerRadius::same(7), pal.glass_chip);
+                            ui.painter().text(
+                                pill_r.center(),
+                                egui::Align2::CENTER_CENTER,
+                                cnt_s,
+                                FontId::monospace(9.5),
+                                pal.text_muted,
+                            );
+                            ui.painter().line_segment(
+                                [
+                                    pos2(hr.min.x + 8.0, hr.center().y + 1.0),
+                                    pos2(pill_r.min.x - 8.0, hr.center().y + 1.0),
+                                ],
+                                Stroke::new(0.7_f32, pal.divider),
+                            );
+                        } else {
+                            ui.painter().text(
+                                pos2(hr.min.x + 8.0, hr.center().y + 1.0),
+                                egui::Align2::LEFT_CENTER,
+                                g_lbl.as_ref(),
+                                medium_font(11.5),
+                                pal.text_muted,
+                            );
+                            let pill_r = Rect::from_min_size(
+                                pos2(hr.min.x + 14.0 + lbl_w, hr.center().y - 7.5),
+                                vec2(cnt_w - 8.0, 15.0),
+                            );
+                            ui.painter().rect_filled(pill_r, CornerRadius::same(7), pal.glass_chip);
+                            ui.painter().text(
+                                pill_r.center(),
+                                egui::Align2::CENTER_CENTER,
+                                cnt_s,
+                                FontId::monospace(9.5),
+                                pal.text_muted,
+                            );
+                            ui.painter().line_segment(
+                                [
+                                    pos2(pill_r.max.x + 8.0, hr.center().y + 1.0),
+                                    pos2(hr.max.x - 8.0, hr.center().y + 1.0),
+                                ],
+                                Stroke::new(0.7_f32, pal.divider),
+                            );
+                        }
                     }
                 }
                 let selected = row_idx == self.selected_row || self.selected_rows.contains(&row_idx);
@@ -2768,10 +2743,14 @@ impl BlinkFindApp {
                         );
                     }
 
+                    let row_rtl = self.config.lang == AppLang::Ar;
                     match hit {
                         SearchHit::Calculator { expr, result } => {
                             let badge_r = Rect::from_min_size(
-                                pos2(rect.min.x + 12.0, rect.center().y - 12.0),
+                                pos2(
+                                    if row_rtl { rect.max.x - 42.0 } else { rect.min.x + 12.0 },
+                                    rect.center().y - 12.0,
+                                ),
                                 vec2(30.0, 24.0),
                             );
                             ui.painter().rect_filled(
@@ -2787,16 +2766,22 @@ impl BlinkFindApp {
                                 pal.ice_pill_text,
                             );
                             ui.painter().text(
-                                pos2(rect.min.x + 52.0, rect.center().y),
-                                egui::Align2::LEFT_CENTER,
+                                pos2(
+                                    if row_rtl { rect.max.x - 52.0 } else { rect.min.x + 52.0 },
+                                    rect.center().y,
+                                ),
+                                if row_rtl { egui::Align2::RIGHT_CENTER } else { egui::Align2::LEFT_CENTER },
                                 format!("{}  =  {}", expr, result),
                                 FontId::monospace(15.0),
                                 pal.text_strong,
                             );
                             ui.painter().text(
-                                pos2(rect.max.x - 12.0, rect.center().y),
-                                egui::Align2::RIGHT_CENTER,
-                                "Enter to copy",
+                                pos2(
+                                    if row_rtl { rect.min.x + 12.0 } else { rect.max.x - 12.0 },
+                                    rect.center().y,
+                                ),
+                                if row_rtl { egui::Align2::LEFT_CENTER } else { egui::Align2::RIGHT_CENTER },
+                                t(self.config.lang, "Enter للنسخ", "Enter to copy").as_ref(),
                                 FontId::proportional(11.0),
                                 pal.ice_accent,
                             );
@@ -2804,7 +2789,10 @@ impl BlinkFindApp {
                         SearchHit::Catalog { item } => {
                             let icon_size = if is_full { 30.0 } else { 24.0 };
                             let icon_rect = Rect::from_min_size(
-                                pos2(rect.min.x + 12.0, rect.center().y - icon_size * 0.5),
+                                pos2(
+                                    if row_rtl { rect.max.x - 12.0 - icon_size } else { rect.min.x + 12.0 },
+                                    rect.center().y - icon_size * 0.5,
+                                ),
                                 vec2(icon_size, icon_size),
                             );
 
@@ -2847,25 +2835,39 @@ impl BlinkFindApp {
                                 );
                             }
 
-                            let text_x = icon_rect.max.x + 10.0;
+                            let text_x = if row_rtl { icon_rect.min.x - 10.0 } else { icon_rect.max.x + 10.0 };
+                            let t_align = if row_rtl { egui::Align2::RIGHT_CENTER } else { egui::Align2::LEFT_CENTER };
                             ui.painter().text(
                                 pos2(text_x, rect.center().y - 8.0),
-                                egui::Align2::LEFT_CENTER,
-                                &item.title,
+                                t_align,
+                                shape_rtl(&item.title).as_ref(),
                                 medium_font(14.0),
                                 pal.text_strong,
                             );
                             ui.painter().text(
                                 pos2(text_x, rect.center().y + 8.5),
-                                egui::Align2::LEFT_CENTER,
-                                &item.subtitle,
+                                t_align,
+                                shape_rtl(&item.subtitle).as_ref(),
                                 FontId::proportional(11.5),
                                 pal.text_muted,
                             );
+                            let badge_lbl = if row_rtl {
+                                match item.kind {
+                                    CatalogKind::WindowsSetting => t(self.config.lang, "إعدادات", "Setting").into_owned(),
+                                    CatalogKind::SystemTool => t(self.config.lang, "أداة", "Tool").into_owned(),
+                                    CatalogKind::InstalledApp => t(self.config.lang, "تطبيق", "App").into_owned(),
+                                    CatalogKind::BlinkCommand => t(self.config.lang, "أمر", "Command").into_owned(),
+                                }
+                            } else {
+                                item.kind.badge().to_string()
+                            };
                             ui.painter().text(
-                                pos2(rect.max.x - 14.0, rect.center().y),
-                                egui::Align2::RIGHT_CENTER,
-                                item.kind.badge(),
+                                pos2(
+                                    if row_rtl { rect.min.x + 14.0 } else { rect.max.x - 14.0 },
+                                    rect.center().y,
+                                ),
+                                if row_rtl { egui::Align2::LEFT_CENTER } else { egui::Align2::RIGHT_CENTER },
+                                badge_lbl,
                                 medium_font(11.0),
                                 pal.ice_accent,
                             );
@@ -2885,7 +2887,14 @@ impl BlinkFindApp {
                                 };
                                 let icon_size = base_icon_size + hov_t * 4.5;
                                 let icon_rect = Rect::from_center_size(
-                                    pos2(rect.min.x + 14.0 + base_icon_size * 0.5, rect.center().y),
+                                    pos2(
+                                        if row_rtl {
+                                            rect.max.x - 14.0 - base_icon_size * 0.5
+                                        } else {
+                                            rect.min.x + 14.0 + base_icon_size * 0.5
+                                        },
+                                        rect.center().y,
+                                    ),
                                     vec2(icon_size, icon_size),
                                 );
 
@@ -2910,37 +2919,47 @@ impl BlinkFindApp {
                                     );
                                 }
 
-                                let text_x = icon_rect.max.x + 11.0;
-                                let right_reserve = if is_full { 200.0 } else { 88.0 };
-                                let max_text_w = (rect.max.x - right_reserve - text_x).max(60.0);
+                                let end_reserve = if is_full { 200.0 } else { 88.0 };
+                                let (text_anchor_x, clip_min_x, clip_max_x, t_align) = if row_rtl {
+                                    let right_x = icon_rect.min.x - 11.0;
+                                    let min_x = (rect.min.x + end_reserve).min(right_x - 60.0);
+                                    (right_x, min_x, right_x, egui::Align2::RIGHT_CENTER)
+                                } else {
+                                    let left_x = icon_rect.max.x + 11.0;
+                                    let max_w = (rect.max.x - end_reserve - left_x).max(60.0);
+                                    (left_x, left_x, left_x + max_w, egui::Align2::LEFT_CENTER)
+                                };
                                 let clip_text = ui.painter().with_clip_rect(Rect::from_min_max(
-                                    pos2(text_x, rect.min.y),
-                                    pos2(text_x + max_text_w, rect.max.y),
+                                    pos2(clip_min_x, rect.min.y),
+                                    pos2(clip_max_x, rect.max.y),
                                 ));
 
-                                // Identical 2-line row layout in BOTH Light and Dark themes!
+                                // Identical 2-line row layout in BOTH Light and Dark themes, mirrored in Arabic RTL!
                                 {
                                     let pretty_dir = compact_home_path(&dir_str);
                                     let shaped_name = shape_rtl(&entry_name);
                                     let shaped_dir = shape_rtl(&pretty_dir);
                                     clip_text.text(
-                                        pos2(text_x, rect.center().y - 8.5),
-                                        egui::Align2::LEFT_CENTER,
+                                        pos2(text_anchor_x, rect.center().y - 8.5),
+                                        t_align,
                                         shaped_name.as_ref(),
                                         medium_font(14.0 + hov_t * 0.9),
                                         pal.text_strong,
                                     );
                                     clip_text.text(
-                                        pos2(text_x, rect.center().y + 8.5),
-                                        egui::Align2::LEFT_CENTER,
+                                        pos2(text_anchor_x, rect.center().y + 8.5),
+                                        t_align,
                                         shaped_dir.as_ref(),
                                         FontId::proportional(11.5),
                                         pal.text_muted,
                                     );
                                     if is_full {
                                         ui.painter().text(
-                                            pos2(rect.max.x - 104.0, rect.center().y),
-                                            egui::Align2::RIGHT_CENTER,
+                                            pos2(
+                                                if row_rtl { rect.min.x + 104.0 } else { rect.max.x - 104.0 },
+                                                rect.center().y,
+                                            ),
+                                            if row_rtl { egui::Align2::LEFT_CENTER } else { egui::Align2::RIGHT_CENTER },
                                             format_timestamp(entry.modified),
                                             FontId::proportional(11.5),
                                             pal.text_muted,
@@ -2954,8 +2973,11 @@ impl BlinkFindApp {
                                     format_size(entry.size, is_dir)
                                 };
                                 ui.painter().text(
-                                    pos2(rect.max.x - 14.0, rect.center().y),
-                                    egui::Align2::RIGHT_CENTER,
+                                    pos2(
+                                        if row_rtl { rect.min.x + 14.0 } else { rect.max.x - 14.0 },
+                                        rect.center().y,
+                                    ),
+                                    if row_rtl { egui::Align2::LEFT_CENTER } else { egui::Align2::RIGHT_CENTER },
                                     size_display,
                                     medium_font(12.5),
                                     pal.text_secondary,
@@ -3612,54 +3634,62 @@ impl BlinkFindApp {
                                     }
 
                                     ui.add_space(10.0);
-                                    ui.horizontal_wrapped(|ui| {
-                                        let lang = self.config.lang;
-                                        if ui
-                                            .add(
-                                                egui::Button::new(
-                                                    RichText::new(t(lang, "فتح ↵", "Open ↵").as_ref())
-                                                        .font(bold_font(11.5))
-                                                        .color(pal.ice_pill_text),
-                                                )
-                                                .fill(pal.ice_pill_bg)
-                                                .corner_radius(CornerRadius::same(8)),
-                                            )
-                                            .clicked()
-                                        {
-                                            open_target(&full);
-                                        }
-                                        for (lbl, act) in [
-                                            ("Explorer", 1u8),
-                                            ("Terminal", 2),
-                                            ("Copy", 3),
-                                            ("Props", 4),
-                                        ] {
+                                    let p_rtl = self.config.lang == AppLang::Ar;
+                                    ui.with_layout(
+                                        if p_rtl {
+                                            Layout::right_to_left(Align::Min).with_main_wrap(true)
+                                        } else {
+                                            Layout::left_to_right(Align::Min).with_main_wrap(true)
+                                        },
+                                        |ui| {
+                                            let lang = self.config.lang;
                                             if ui
                                                 .add(
                                                     egui::Button::new(
-                                                        RichText::new(lbl)
-                                                            .size(11.5)
-                                                            .color(pal.text_primary),
+                                                        RichText::new(t(lang, "فتح ↵", "Open ↵").as_ref())
+                                                            .font(bold_font(11.5))
+                                                            .color(pal.ice_pill_text),
                                                     )
-                                                    .fill(pal.glass_chip)
+                                                    .fill(pal.ice_pill_bg)
                                                     .corner_radius(CornerRadius::same(8)),
                                                 )
                                                 .clicked()
                                             {
-                                                match act {
-                                                    1 => reveal_in_explorer(&full),
-                                                    2 => open_in_terminal(&full, entry_is_dir),
-                                                    3 => {
-                                                        if copy_to_clipboard(&full) {
-                                                            self.toast("Copied full path");
+                                                open_target(&full);
+                                            }
+                                            for (ar_lbl, en_lbl, act) in [
+                                                ("المستكشف", "Explorer", 1u8),
+                                                ("الطرفية", "Terminal", 2),
+                                                ("نسخ", "Copy", 3),
+                                                ("خصائص", "Props", 4),
+                                            ] {
+                                                if ui
+                                                    .add(
+                                                        egui::Button::new(
+                                                            RichText::new(t(lang, ar_lbl, en_lbl).as_ref())
+                                                                .size(11.5)
+                                                                .color(pal.text_primary),
+                                                        )
+                                                        .fill(pal.glass_chip)
+                                                        .corner_radius(CornerRadius::same(8)),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    match act {
+                                                        1 => reveal_in_explorer(&full),
+                                                        2 => open_in_terminal(&full, entry_is_dir),
+                                                        3 => {
+                                                            if copy_to_clipboard(&full) {
+                                                                self.toast("Copied full path");
+                                                            }
                                                         }
+                                                        4 => show_file_properties(&full),
+                                                        _ => {}
                                                     }
-                                                    4 => show_file_properties(&full),
-                                                    _ => {}
                                                 }
                                             }
-                                        }
-                                    });
+                                        },
+                                    );
 
                                     ui.add_space(10.0);
                                     egui::Frame::NONE
@@ -3667,23 +3697,32 @@ impl BlinkFindApp {
                                         .corner_radius(CornerRadius::same(10))
                                         .inner_margin(Margin::same(10))
                                         .show(ui, |ui| {
-                                            meta_row(
+                                            let lang = self.config.lang;
+                                            meta_row_dir(
                                                 ui,
-                                                "Modified",
+                                                t(lang, "آخر تعديل", "Modified").as_ref(),
                                                 &format_timestamp(entry.modified),
                                                 pal,
+                                                p_rtl,
                                             );
-                                            meta_row(
+                                            meta_row_dir(
                                                 ui,
-                                                "Extension",
+                                                t(lang, "الامتداد", "Extension").as_ref(),
                                                 if entry_ext.is_empty() {
                                                     "—"
                                                 } else {
                                                     &entry_ext
                                                 },
                                                 pal,
+                                                p_rtl,
                                             );
-                                            meta_row(ui, "Folder", &dir_str, pal);
+                                            meta_row_dir(
+                                                ui,
+                                                t(lang, "المجلد", "Folder").as_ref(),
+                                                &dir_str,
+                                                pal,
+                                                p_rtl,
+                                            );
                                         });
 
                                     let ext_l = entry_ext.to_ascii_lowercase();
@@ -5086,61 +5125,96 @@ impl BlinkFindApp {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.add_space(4.0);
+                let rtl = lang == AppLang::Ar;
                 if !self.config.recent_queries.is_empty() {
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(t(lang, "عمليات البحث الأخيرة", "Recent Searches").as_ref())
-                                .font(bold_font(11.0))
-                                .color(pal.text_muted),
-                        );
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui
-                                .add(
-                                    egui::Button::new(
-                                        RichText::new(t(lang, "مسح", "Clear").as_ref())
-                                            .size(10.5)
-                                            .color(pal.text_muted),
-                                    )
-                                    .frame(false),
-                                )
-                                .clicked()
-                            {
-                                self.config.recent_queries.clear();
-                                let _ = self.config.save();
-                            }
-                        });
-                    });
+                    ui.allocate_ui_with_layout(
+                        vec2(ui.available_width(), 22.0),
+                        if rtl {
+                            Layout::right_to_left(Align::Center)
+                        } else {
+                            Layout::left_to_right(Align::Center)
+                        },
+                        |ui| {
+                            ui.label(
+                                RichText::new(t(lang, "عمليات البحث الأخيرة", "Recent Searches").as_ref())
+                                    .font(bold_font(11.0))
+                                    .color(pal.text_muted),
+                            );
+                            ui.with_layout(
+                                if rtl {
+                                    Layout::left_to_right(Align::Center)
+                                } else {
+                                    Layout::right_to_left(Align::Center)
+                                },
+                                |ui| {
+                                    if ui
+                                        .add(
+                                            egui::Button::new(
+                                                RichText::new(t(lang, "مسح", "Clear").as_ref())
+                                                    .size(10.5)
+                                                    .color(pal.text_muted),
+                                            )
+                                            .frame(false),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.config.recent_queries.clear();
+                                        let _ = self.config.save();
+                                    }
+                                },
+                            );
+                        },
+                    );
                     ui.add_space(4.0);
                     let recents = self.config.recent_queries.clone();
-                    ui.horizontal_wrapped(|ui| {
-                        for rq in recents {
-                            if ui
-                                .add(
-                                    egui::Button::new(
-                                        RichText::new(shape_rtl(&rq).as_ref())
-                                            .font(medium_font(12.0))
-                                            .color(pal.text_secondary),
+                    ui.allocate_ui_with_layout(
+                        vec2(ui.available_width(), 34.0),
+                        if rtl {
+                            Layout::right_to_left(Align::Center).with_main_wrap(true)
+                        } else {
+                            Layout::left_to_right(Align::Center).with_main_wrap(true)
+                        },
+                        |ui| {
+                            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                            for rq in recents {
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new(shape_rtl(&rq).as_ref())
+                                                .font(medium_font(12.0))
+                                                .color(pal.text_secondary),
+                                        )
+                                        .fill(pal.glass_chip)
+                                        .stroke(Stroke::new(0.9_f32, pal.border_soft))
+                                        .corner_radius(CornerRadius::same(12)),
                                     )
-                                    .fill(pal.glass_chip)
-                                    .stroke(Stroke::new(0.9_f32, pal.border_soft))
-                                    .corner_radius(CornerRadius::same(12)),
-                                )
-                                .clicked()
-                            {
-                                self.query = rq;
-                                self.needs_search = true;
-                                self.focus_search_box = true;
+                                    .clicked()
+                                {
+                                    self.query = rq;
+                                    self.needs_search = true;
+                                    self.focus_search_box = true;
+                                }
                             }
-                        }
-                    });
+                        },
+                    );
                     ui.add_space(10.0);
                 }
 
                 if !self.config.pinned_paths.is_empty() {
-                    ui.label(
-                        RichText::new(t(lang, "المفضلة المثبّتة", "Pinned Favorites").as_ref())
-                            .font(bold_font(11.0))
-                            .color(pal.text_muted),
+                    ui.allocate_ui_with_layout(
+                        vec2(ui.available_width(), 20.0),
+                        if rtl {
+                            Layout::right_to_left(Align::Center)
+                        } else {
+                            Layout::left_to_right(Align::Center)
+                        },
+                        |ui| {
+                            ui.label(
+                                RichText::new(t(lang, "المفضلة المثبّتة", "Pinned Favorites").as_ref())
+                                    .font(bold_font(11.0))
+                                    .color(pal.text_muted),
+                            );
+                        },
                     );
                     ui.add_space(4.0);
                     let pinned = self.config.pinned_paths.clone();
@@ -5168,20 +5242,22 @@ impl BlinkFindApp {
                             );
                         }
                         ui.painter().circle_filled(
-                            pos2(r.min.x + 16.0, r.center().y),
+                            pos2(if rtl { r.max.x - 16.0 } else { r.min.x + 16.0 }, r.center().y),
                             4.5,
                             pal.ice_accent,
                         );
+                        let p_tx = if rtl { r.max.x - 30.0 } else { r.min.x + 30.0 };
+                        let p_al = if rtl { egui::Align2::RIGHT_CENTER } else { egui::Align2::LEFT_CENTER };
                         ui.painter().text(
-                            pos2(r.min.x + 30.0, r.center().y - 7.5),
-                            egui::Align2::LEFT_CENTER,
+                            pos2(p_tx, r.center().y - 7.5),
+                            p_al,
                             shape_rtl(&name).as_ref(),
                             medium_font(13.5),
                             pal.text_strong,
                         );
                         ui.painter().text(
-                            pos2(r.min.x + 30.0, r.center().y + 8.0),
-                            egui::Align2::LEFT_CENTER,
+                            pos2(p_tx, r.center().y + 8.0),
+                            p_al,
                             shape_rtl(&dir).as_ref(),
                             FontId::proportional(11.0),
                             pal.text_muted,
@@ -8113,30 +8189,29 @@ impl BlinkFindApp {
                                                     bold_font(13.0),
                                                     pal.text_strong,
                                                 );
-                                                let cat_name = match g.category {
-                                                    DuplicateCategory::UserSafe => {
-                                                        t(lang, "شخصي", "User")
-                                                    }
-                                                    DuplicateCategory::DevCache => {
-                                                        t(lang, "كاش", "Cache")
-                                                    }
-                                                    DuplicateCategory::SystemGame => {
-                                                        t(lang, "نظام", "System")
-                                                    }
-                                                };
                                                 let sub_meta = if lang == AppLang::Ar {
+                                                    let cat_raw = match g.category {
+                                                        DuplicateCategory::UserSafe => "شخصي",
+                                                        DuplicateCategory::DevCache => "كاش",
+                                                        DuplicateCategory::SystemGame => "نظام",
+                                                    };
                                                     shape_rtl(&format!(
                                                         "{} · {} نسخ × {} · #{}",
-                                                        cat_name.as_ref(),
+                                                        cat_raw,
                                                         g.paths.len(),
                                                         format_size(g.file_size, false),
                                                         g.hash_short
                                                     ))
                                                     .into_owned()
                                                 } else {
+                                                    let cat_raw = match g.category {
+                                                        DuplicateCategory::UserSafe => "User",
+                                                        DuplicateCategory::DevCache => "Cache",
+                                                        DuplicateCategory::SystemGame => "System",
+                                                    };
                                                     format!(
                                                         "{}  ·  {} copies × {} each  ·  #{}",
-                                                        cat_name.as_ref(),
+                                                        cat_raw,
                                                         g.paths.len(),
                                                         format_size(g.file_size, false),
                                                         g.hash_short
@@ -9204,9 +9279,10 @@ impl eframe::App for BlinkFindApp {
                 let footer_h = 28.0;
                 let body_h = (ui.available_height() - footer_h).max(32.0);
 
+                let rtl_body = self.config.lang == AppLang::Ar;
                 ui.allocate_ui_with_layout(
                     vec2(ui.available_width(), body_h),
-                    Layout::left_to_right(Align::Min),
+                    if rtl_body { Layout::right_to_left(Align::Min) } else { Layout::left_to_right(Align::Min) },
                     |ui| {
                         if self.is_full_mode {
                             self.ui_full_sidebar(ui, ctx, &pal);
@@ -9487,14 +9563,26 @@ fn paint_aspect_fit_image(painter: &egui::Painter, bounds: Rect, tex: &egui::Tex
 }
 
 fn meta_row(ui: &mut Ui, label: &str, value: &str, pal: &GlacialPalette) {
-    ui.horizontal_wrapped(|ui| {
-        ui.label(
-            RichText::new(format!("{}:", label))
-                .size(11.0)
-                .color(pal.text_muted),
-        );
-        ui.label(RichText::new(value).size(11.0).color(pal.text_secondary));
-    });
+    meta_row_dir(ui, label, value, pal, false);
+}
+
+fn meta_row_dir(ui: &mut Ui, label: &str, value: &str, pal: &GlacialPalette, rtl: bool) {
+    let lbl_text = if rtl {
+        format!(":{}", label)
+    } else {
+        format!("{}:", label)
+    };
+    ui.with_layout(
+        if rtl {
+            Layout::right_to_left(Align::Min).with_main_wrap(true)
+        } else {
+            Layout::left_to_right(Align::Min).with_main_wrap(true)
+        },
+        |ui| {
+            ui.label(RichText::new(lbl_text).size(11.0).color(pal.text_muted));
+            ui.label(RichText::new(value).size(11.0).color(pal.text_secondary));
+        },
+    );
 }
 
 /// Middle-truncates a long file path so BOTH the drive/prefix AND the exact filename stay visible

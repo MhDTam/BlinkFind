@@ -340,7 +340,7 @@ pub fn sort_label(lang: AppLang, field: SortField, is_light: bool) -> &'static s
             SortField::Relevance => "الأفضل",
             SortField::Recent => "الأحدث",
             SortField::Size => "الحجم",
-            SortField::Name => if is_light { "أ-ي" } else { "الاسم" },
+            SortField::Name => "الاسم",
             SortField::Type => "النوع",
         },
         AppLang::En => {
