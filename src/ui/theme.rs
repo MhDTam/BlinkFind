@@ -333,7 +333,54 @@ pub fn install_system_fonts(ctx: &Context) {
             r"C:\Windows\Fonts\segoeui.ttf",
         ],
     );
-    // Clean Arabic + Unicode symbol fallback (Segoe UI handles Arabic & UI arrows cleanly)
+    // Clean Arabic + Unicode symbol fallback:
+    // Use Dubai (Regular / Medium / Bold) scaled +1.16x so Arabic glyphs are super crisp, balanced, and ~+1pt larger
+    // while Inter keeps rendering all Latin, paths, and numbers cleanly!
+    let load_scaled = |fonts: &mut FontDefinitions, name: &str, paths: &[&str], scale: f32, y_off: f32| -> bool {
+        for path in paths {
+            if let Ok(bytes) = std::fs::read(path) {
+                let mut fd = FontData::from_owned(bytes);
+                fd.tweak.scale = scale;
+                fd.tweak.y_offset_factor = y_off;
+                fonts.font_data.insert(name.to_owned(), Arc::new(fd));
+                return true;
+            }
+        }
+        false
+    };
+    let has_ar_reg = load_scaled(
+        &mut fonts,
+        "ar_regular",
+        &[
+            r"C:\Windows\Fonts\DUBAI-REGULAR.TTF",
+            r"C:\Windows\Fonts\segoeui.ttf",
+            r"C:\Windows\Fonts\arial.ttf",
+        ],
+        1.16,
+        -0.02,
+    );
+    let has_ar_med = load_scaled(
+        &mut fonts,
+        "ar_medium",
+        &[
+            r"C:\Windows\Fonts\DUBAI-MEDIUM.TTF",
+            r"C:\Windows\Fonts\seguisb.ttf",
+            r"C:\Windows\Fonts\segoeui.ttf",
+        ],
+        1.16,
+        -0.02,
+    );
+    let has_ar_bold = load_scaled(
+        &mut fonts,
+        "ar_bold",
+        &[
+            r"C:\Windows\Fonts\DUBAI-BOLD.TTF",
+            r"C:\Windows\Fonts\segoeuib.ttf",
+            r"C:\Windows\Fonts\segoeui.ttf",
+        ],
+        1.16,
+        -0.02,
+    );
     let has_fallback = load_font(
         &mut fonts,
         "ui_fallback",
@@ -343,6 +390,9 @@ pub fn install_system_fonts(ctx: &Context) {
     let prop = fonts.families.entry(FontFamily::Proportional).or_default();
     if has_fallback {
         prop.insert(0, "ui_fallback".into());
+    }
+    if has_ar_reg {
+        prop.insert(0, "ar_regular".into());
     }
     if has_inter_reg {
         prop.insert(0, "ui_regular".into());
@@ -358,6 +408,9 @@ pub fn install_system_fonts(ctx: &Context) {
     if has_inter_reg {
         med.push("ui_regular".into());
     }
+    if has_ar_med {
+        med.push("ar_medium".into());
+    }
     if has_fallback {
         med.push("ui_fallback".into());
     }
@@ -372,16 +425,20 @@ pub fn install_system_fonts(ctx: &Context) {
     if has_inter_med {
         bold.push("ui_medium".into());
     }
+    if has_ar_bold {
+        bold.push("ar_bold".into());
+    }
     if has_fallback {
         bold.push("ui_fallback".into());
     }
 
-    // Ensure monospace labels (e.g. Cleaner stats, duplicate metadata, paths) render Arabic glyphs cleanly instead of tofu boxes
-    if has_fallback {
-        let mono = fonts.families.entry(FontFamily::Monospace).or_default();
-        if !mono.iter().any(|n| n == "ui_fallback") {
-            mono.push("ui_fallback".into());
-        }
+    // Ensure monospace labels (e.g. Cleaner stats, duplicate metadata, paths) render crisp Arabic glyphs instead of tofu boxes
+    let mono = fonts.families.entry(FontFamily::Monospace).or_default();
+    if has_ar_reg && !mono.iter().any(|n| n == "ar_regular") {
+        mono.push("ar_regular".into());
+    }
+    if has_fallback && !mono.iter().any(|n| n == "ui_fallback") {
+        mono.push("ui_fallback".into());
     }
 
     ctx.set_fonts(fonts);
