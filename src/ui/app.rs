@@ -4873,7 +4873,7 @@ impl BlinkFindApp {
                                         UpdateStatus::Available(v) => if rtl { shape_rtl(&format!("يتوفر إصدار جديد: v{}", v)).into_owned() } else { format!("New version available: v{}", v) },
                                         UpdateStatus::Downloading(f) => if rtl { shape_rtl(&format!("جاري التحميل {:.0}%", f * 100.0)).into_owned() } else { format!("Downloading update {:.0}%", f * 100.0) },
                                         UpdateStatus::Installing => t(lang, "جاري التثبيت وإعادة التشغيل", "Installing and restarting").into_owned(),
-                                        UpdateStatus::Error(e) => e.clone(),
+                                        UpdateStatus::Error(e) => e.message(lang).into_owned(),
                                     }
                                 };
                                 let title_v = format!("BlinkFind v{}", CURRENT_VERSION);
@@ -9398,6 +9398,7 @@ impl eframe::App for BlinkFindApp {
                                             "Installing update & restarting...",
                                         )
                                         .into_owned(),
+                                        UpdateStatus::Error(e) => e.message(lang).into_owned(),
                                         _ => {
                                             if lang == AppLang::Ar {
                                                 shape_rtl(&format!(

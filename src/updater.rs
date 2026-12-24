@@ -1,5 +1,9 @@
+use crate::config::AppLang;
+use crate::i18n::t;
 use crossbeam_channel::{Receiver, Sender};
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -33,7 +37,41 @@ pub enum UpdateEvent {
     Available(UpdateInfo),
     Progress { downloaded: u64, total: u64 },
     Installing,
-    Error(String),
+    Error(UpdateError),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdateError {
+    /// The release checksum is missing, unreachable or malformed.
+    ChecksumUnavailable,
+    /// The downloaded file does not match the release checksum.
+    ChecksumMismatch,
+    Other(String),
+}
+
+impl UpdateError {
+    /// Text for the UI. Kept to one short line because shaped Arabic must not wrap.
+    pub fn message(&self, lang: AppLang) -> Cow<'_, str> {
+        match self {
+            Self::ChecksumUnavailable => t(
+                lang,
+                "لم يُثبَّت التحديث: تعذّر التحقق من الملف، حاول لاحقاً",
+                "Update not installed: could not verify the file, try again later",
+            ),
+            Self::ChecksumMismatch => t(
+                lang,
+                "لم يُثبَّت التحديث: الملف لا يطابق النسخة المنشورة",
+                "Update not installed: the file does not match the published release",
+            ),
+            Self::Other(msg) => Cow::Borrowed(msg),
+        }
+    }
+}
+
+impl From<String> for UpdateError {
+    fn from(msg: String) -> Self {
+        Self::Other(msg)
+    }
 }
 
 #[derive(Deserialize)]
@@ -106,7 +144,7 @@ pub enum UpdateStatus {
     Available(String),
     Downloading(f32),
     Installing,
-    Error(String),
+    Error(UpdateError),
 }
 
 impl UpdaterController {
@@ -176,7 +214,7 @@ impl UpdaterController {
                     Err(err) => {
                         // Only surface error on manual checks (delay_secs == 0)
                         if delay_secs == 0 {
-                            let _ = tx.send(UpdateEvent::Error(err));
+                            let _ = tx.send(UpdateEvent::Error(err.into()));
                         }
                     }
                 }
@@ -254,58 +292,70 @@ fn fetch_latest_release() -> Result<Option<UpdateInfo>, String> {
     }))
 }
 
-fn download_and_launch_installer(info: &UpdateInfo, tx: &Sender<UpdateEvent>) -> Result<(), String> {
+type ProgressFn<'a> = &'a dyn Fn(u64, u64);
+
+/// Reads the digest from a `.sha256` asset (`<64 hex digits>  <file name>`).
+fn parse_sha256(raw: &[u8]) -> Option<String> {
+    let tok = std::str::from_utf8(raw).ok()?.split_whitespace().next()?;
+    (tok.len() == 64 && tok.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| tok.to_ascii_lowercase())
+}
+
+fn sha256_hex(data: &[u8]) -> String {
+    Sha256::digest(data)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// Downloads the release asset into `dir` and returns its path.
+/// The file is only written to disk once it matches the release checksum.
+fn download_verified(
+    info: &UpdateInfo,
+    dir: &Path,
+    fetch: &dyn Fn(&str, ProgressFn) -> Result<Vec<u8>, String>,
+    on_progress: ProgressFn,
+) -> Result<PathBuf, UpdateError> {
+    // Checksum first, so an unverifiable release does not cost a full download
+    let expected = info
+        .sha256_url
+        .as_deref()
+        .and_then(|url| fetch(url, &|_, _| {}).ok())
+        .and_then(|raw| parse_sha256(&raw))
+        .ok_or(UpdateError::ChecksumUnavailable)?;
+
+    let bytes = fetch(&info.download_url, on_progress)?;
+    if sha256_hex(&bytes) != expected {
+        return Err(UpdateError::ChecksumMismatch);
+    }
+
+    let asset_path = dir.join(&info.asset_name);
+    fs::write(&asset_path, &bytes).map_err(|e| e.to_string())?;
+    Ok(asset_path)
+}
+
+fn download_and_launch_installer(
+    info: &UpdateInfo,
+    tx: &Sender<UpdateEvent>,
+) -> Result<(), UpdateError> {
     let tmp_dir = std::env::temp_dir().join(format!("BlinkFind_update_{}", info.version));
     let _ = fs::remove_dir_all(&tmp_dir);
     fs::create_dir_all(&tmp_dir).map_err(|e| e.to_string())?;
 
-    let asset_path = tmp_dir.join(&info.asset_name);
-    let total_hint = info.asset_size;
-    let tx_p = tx.clone();
-    let mut file = File::create(&asset_path).map_err(|e| e.to_string())?;
-    let bytes = http_get_bytes(&info.download_url, false, &|done, total| {
-        let t = if total > 0 { total } else { total_hint };
-        let _ = tx_p.send(UpdateEvent::Progress {
-            downloaded: done,
-            total: t,
-        });
+    let asset_path = download_verified(
+        info,
+        &tmp_dir,
+        &|url, on_progress| http_get_bytes(url, false, on_progress),
+        &|done, total| {
+            let _ = tx.send(UpdateEvent::Progress {
+                downloaded: done,
+                total: if total > 0 { total } else { info.asset_size },
+            });
+        },
+    )
+    .inspect_err(|_| {
+        let _ = fs::remove_dir_all(&tmp_dir);
     })?;
-    file.write_all(&bytes).map_err(|e| e.to_string())?;
-    drop(file);
-
-    // Optional SHA-256 verification when a .sha256 asset is published alongside the release
-    let mut expected_sha: Option<String> = None;
-    if let Some(ref sha_url) = info.sha256_url {
-        if let Ok(sha_bytes) = http_get_bytes(sha_url, false, &|_, _| {}) {
-            if let Ok(raw) = std::str::from_utf8(&sha_bytes) {
-                if let Some(tok) = raw.split_whitespace().next() {
-                    if tok.len() == 64 && tok.chars().all(|c| c.is_ascii_hexdigit()) {
-                        expected_sha = Some(tok.to_ascii_lowercase());
-                    }
-                }
-            }
-        }
-    }
-
-    // Verify SHA-256 via built-in Windows PowerShell Get-FileHash if checksum exists
-    if let Some(ref exp) = expected_sha {
-        let out = std::process::Command::new("powershell")
-            .args([
-                "-NoProfile",
-                "-Command",
-                &format!(
-                    "(Get-FileHash -LiteralPath '{}' -Algorithm SHA256).Hash.ToLower()",
-                    asset_path.to_string_lossy().replace('\'', "''")
-                ),
-            ])
-            .output()
-            .map_err(|e| format!("Checksum check failed: {}", e))?;
-        let got = String::from_utf8_lossy(&out.stdout).trim().to_ascii_lowercase();
-        if got != *exp {
-            let _ = fs::remove_dir_all(&tmp_dir);
-            return Err("Downloaded update failed SHA-256 verification".into());
-        }
-    }
 
     let _ = tx.send(UpdateEvent::Installing);
 
@@ -591,5 +641,109 @@ mod tests {
         assert!(is_newer_version("v2.0.0", "1.99.99"));
         assert!(!is_newer_version("v1.0.0", "1.0.0"));
         assert!(!is_newer_version("v0.9.9", "1.0.0"));
+    }
+
+    const ASSET_URL: &str = "https://example.com/app.zip";
+    const SUM_URL: &str = "https://example.com/app.zip.sha256";
+    // SHA-256 of "abc" (FIPS 180-2 test vector)
+    const ABC_SHA256: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
+    /// Runs `download_verified` against canned responses. Returns its result and
+    /// the names of the files left in the target directory.
+    fn run_download(
+        case: &str,
+        sha256_url: Option<&str>,
+        checksum: Result<Vec<u8>, String>,
+        asset: Result<&[u8], String>,
+    ) -> (Result<PathBuf, UpdateError>, Vec<String>) {
+        let dir = std::env::temp_dir().join(format!(
+            "blinkfind_updater_test_{}_{}",
+            std::process::id(),
+            case
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let info = UpdateInfo {
+            version: "9.9.9".into(),
+            tag_name: "v9.9.9".into(),
+            notes: String::new(),
+            html_url: String::new(),
+            asset_name: "app.zip".into(),
+            download_url: ASSET_URL.into(),
+            sha256_url: sha256_url.map(Into::into),
+            asset_size: 3,
+        };
+        let res = download_verified(
+            &info,
+            &dir,
+            &|url, _| match url {
+                SUM_URL => checksum.clone(),
+                ASSET_URL => asset.clone().map(<[u8]>::to_vec),
+                other => panic!("unexpected request: {other}"),
+            },
+            &|_, _| {},
+        );
+        let files = fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        let _ = fs::remove_dir_all(&dir);
+        (res, files)
+    }
+
+    #[test]
+    fn test_matching_checksum_is_accepted() {
+        // Same layout as release.yml: digest, two spaces, file name, CRLF
+        let lower = format!("{ABC_SHA256}  app.zip\r\n");
+        let upper = format!("{} *app.zip\n", ABC_SHA256.to_uppercase());
+        for (case, sum) in [("match_lower", lower), ("match_upper", upper)] {
+            let (res, files) = run_download(case, Some(SUM_URL), Ok(sum.into_bytes()), Ok(b"abc"));
+            assert!(res.unwrap().ends_with("app.zip"));
+            assert_eq!(files, ["app.zip"]);
+        }
+    }
+
+    #[test]
+    fn test_mismatching_file_is_refused() {
+        let sum = format!("{ABC_SHA256}  app.zip\r\n").into_bytes();
+        for (case, body) in [("changed", &b"abd"[..]), ("truncated", b"ab"), ("empty", b"")] {
+            let (res, files) = run_download(case, Some(SUM_URL), Ok(sum.clone()), Ok(body));
+            assert_eq!(res, Err(UpdateError::ChecksumMismatch), "{case}");
+            assert!(files.is_empty(), "{case}");
+        }
+    }
+
+    #[test]
+    fn test_unusable_checksum_is_refused() {
+        let cases = [
+            ("not_published", None, Ok(vec![])),
+            ("unreachable", Some(SUM_URL), Err("GitHub returned HTTP 404".into())),
+            ("empty_sum", Some(SUM_URL), Ok(vec![])),
+            ("html", Some(SUM_URL), Ok(b"<html>Not found</html>".to_vec())),
+            ("short", Some(SUM_URL), Ok(ABC_SHA256.as_bytes()[..63].to_vec())),
+            ("not_hex", Some(SUM_URL), Ok("z".repeat(64).into_bytes())),
+            ("not_utf8", Some(SUM_URL), Ok(vec![0xff; 64])),
+        ];
+        for (case, url, sum) in cases {
+            let (res, files) = run_download(case, url, sum, Ok(b"abc"));
+            assert_eq!(res, Err(UpdateError::ChecksumUnavailable), "{case}");
+            assert!(files.is_empty(), "{case}");
+        }
+    }
+
+    #[test]
+    fn test_failed_download_reports_its_own_error() {
+        let sum = Ok(ABC_SHA256.as_bytes().to_vec());
+        let (res, files) =
+            run_download("interrupted", Some(SUM_URL), sum, Err("Download interrupted".into()));
+        assert_eq!(res, Err(UpdateError::Other("Download interrupted".into())));
+        assert!(files.is_empty());
+    }
+
+    #[test]
+    fn test_verification_messages_are_translated() {
+        for err in [UpdateError::ChecksumUnavailable, UpdateError::ChecksumMismatch] {
+            assert!(err.message(AppLang::En).is_ascii());
+            assert!(!err.message(AppLang::Ar).is_ascii());
+        }
     }
 }

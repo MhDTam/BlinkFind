@@ -29,6 +29,7 @@ directories = "6"
 lru = "0.12"
 arboard = "3.4"
 blake3 = "1.5"
+sha2 = "0.10"
 flate2 = "1"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 trash = "5"
