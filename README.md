@@ -65,6 +65,33 @@
 
 Download the latest portable Windows release from [GitHub Releases](https://github.com/MhDTam/BlinkFind/releases/latest) (`BlinkFind-v1.0.0-windows-x64.zip`). Extract and run `blinkfind.exe`. Future updates arrive inside the app automatically.
 
+## Search Syntax
+
+Plain words match the file name or its folder, and every word must match. Quote a phrase to keep it together, e.g. `"quarterly report"`. You can also narrow a search with the filters below — they combine freely with plain words.
+
+| Syntax | Example | What it does |
+| --- | --- | --- |
+| `ext:` | `ext:pdf,docx` | Only these extensions (comma-separated; a leading dot is fine) |
+| `*.ext` | `*.pdf` | Shorthand for one extension |
+| `type:` | `type:image` | Only a category: `image`, `video`, `audio`, `doc`, `code`, `archive`, `folder`, `app`, or `setting` (aliases like `img`, `vid`, `music`, `docs` work too; combine with commas, e.g. `type:image,video`) |
+| `size:` | `size:>100mb` | File size, with `>`, `>=`, `<`, or `<=` and units `b`, `kb`, `mb`, `gb` (a bare value like `size:10mb` means at least that size) |
+| `dm:` | `dm:week` | Modified recently: `today`, `week`, `month`, `year`, or a year like `dm:2025` (modified in or after that year) |
+| `path:` | `path:downloads` | The containing folder path contains this text |
+| `content:` | `content:invoice` | Text inside the file contains this word (files up to 16 MB) |
+| `!term` / `-term` | `!temp` | Exclude results whose name or folder contains the term |
+| `r:` | `r:^invoice.*\.pdf$` | Match the file name against a regular expression (case-insensitive) |
+| `*` / `?` | `report_202?.pdf` | Wildcards in a name: `*` matches any run of characters, `?` matches one |
+
+Filters combine, so a single query can say a lot:
+
+```text
+ext:mp4,mkv size:>100mb dm:week !temp holiday
+type:doc path:documents content:invoice
+dm:today type:image
+```
+
+A few plain-language phrases are understood as well — for example, `big videos` or `photos today` add the matching type, size, and date filters for you. Finally, start a query with `>` to search commands and Windows settings instead of files, e.g. `> bluetooth`.
+
 ## Keyboard Shortcuts
 
 | Shortcut | Action |
