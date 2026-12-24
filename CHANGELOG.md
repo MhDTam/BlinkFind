@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.2 — 2026-12-24
+
+- **In-app updater**: every update is checked against its published SHA-256 checksum before it is installed. When the check fails or cannot run, nothing is installed and the app says so in English or Arabic.
+
 ## 1.0.1 — 2026-12-21
 
 ### Highlights
