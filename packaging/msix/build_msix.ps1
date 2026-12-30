@@ -1,5 +1,5 @@
 param(
-    [string]$Version = "1.0.1.0",
+    [string]$Version = "1.0.3.0",
     [string]$IdentityName = "MhDTam.BlinkFind",
     [string]$Publisher = "CN=REPLACE-WITH-PARTNER-CENTER-PUBLISHER-ID",
     [string]$PublisherDisplayName = "MhDTam",
@@ -22,7 +22,8 @@ if (-not $SkipBuild) {
     Pop-Location
 }
 
-$exe = Join-Path $root "target\release\blinkfind.exe"
+$targetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $root "target" }
+$exe = Join-Path $targetDir "release\blinkfind.exe"
 if (-not (Test-Path $exe)) { throw "Missing release binary: $exe" }
 
 $makeappx = (Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\makeappx.exe" -ErrorAction SilentlyContinue |

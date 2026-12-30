@@ -8,12 +8,12 @@
 ## 2. Build the Store-Ready MSIX Package
 ```powershell
 .\packaging\msix\build_msix.ps1 `
-  -Version "1.0.1.0" `
+  -Version "1.0.3.0" `
   -IdentityName "YOUR_PARTNER_CENTER_NAME" `
   -Publisher "CN=YOUR_PARTNER_CENTER_GUID" `
   -PublisherDisplayName "YOUR_DISPLAY_NAME"
 ```
-This outputs `dist/BlinkFind-1.0.1.0-x64.msix`. (Microsoft Store signs the package automatically during certification, so no paid code-signing certificate is required to upload!)
+This outputs `dist/BlinkFind-1.0.3.0-x64.msix`. (Microsoft Store signs the package automatically during certification, so no paid code-signing certificate is required to upload!)
 
 ### Local Sideload Test (Optional)
 Create a temporary self-signed certificate and pass `-PfxPath` to test installation locally before uploading.
