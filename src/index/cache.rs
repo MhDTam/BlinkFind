@@ -33,7 +33,11 @@ pub fn save_and_reload_mmap(store: &IndexStore) -> Option<IndexStore> {
         crate::index::StoreBacking::Owned(d) => mmap::save_mmap(d).ok()?,
         crate::index::StoreBacking::Mmap(_) => return Some(store.clone()),
     };
-    let m = mmap::MmapStore::load(&path)?;
+    let Some(m) = mmap::MmapStore::load(&path) else {
+        let _ = std::fs::remove_file(&path);
+        return None;
+    };
+    mmap::prune_stale_cache_files(Some(&path));
     Some(IndexStore::from_mmap(Arc::new(m)))
 }
 

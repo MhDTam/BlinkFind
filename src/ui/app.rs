@@ -644,6 +644,15 @@ impl BlinkFindApp {
             if self.demo_mode {
                 continue;
             }
+            if let (
+                crate::index::StoreBacking::Mmap(old_mm),
+                crate::index::StoreBacking::Mmap(new_mm),
+            ) = (&self.store.backing, &upd.store.backing)
+            {
+                if old_mm.path() != new_mm.path() {
+                    old_mm.mark_delete_on_drop();
+                }
+            }
             self.store = upd.store;
             self.largest_files.clear();
             self.cleaner_drive_summaries.clear();
@@ -999,6 +1008,8 @@ impl BlinkFindApp {
                 self.toast("Rebuilding index across drives...");
             }
             AppCommandId::ClearCache => {
+                self.store.mark_mmap_delete_on_drop();
+                self.store = Arc::new(IndexStore::default());
                 let _ = cache::clear_cache();
                 self.indexer.rebuild(self.config.clone());
                 self.toast("Cache cleared — rescanning...");
@@ -4725,6 +4736,8 @@ impl BlinkFindApp {
                                                 }
                                                 ui.add_space(6.0);
                                                 if settings_action_btn(ui, t(lang, "مسح الكاش", "Clear cache").as_ref(), false, pal).clicked() {
+                                                    self.store.mark_mmap_delete_on_drop();
+                                                    self.store = Arc::new(IndexStore::default());
                                                     let _ = cache::clear_cache();
                                                     self.settings_index_dirty = false;
                                                     self.indexer.rebuild(self.config.clone());
@@ -4732,6 +4745,8 @@ impl BlinkFindApp {
                                                 }
                                             } else {
                                                 if settings_action_btn(ui, t(lang, "مسح الكاش", "Clear cache").as_ref(), false, pal).clicked() {
+                                                    self.store.mark_mmap_delete_on_drop();
+                                                    self.store = Arc::new(IndexStore::default());
                                                     let _ = cache::clear_cache();
                                                     self.settings_index_dirty = false;
                                                     self.indexer.rebuild(self.config.clone());

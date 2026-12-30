@@ -5,13 +5,13 @@ pub mod usn;
 pub mod walker;
 
 use crate::config::AppConfig;
-use crossbeam_channel::{Receiver, Sender};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[repr(u8)]
@@ -196,6 +196,12 @@ impl IndexStore {
     #[inline]
     pub fn is_mmap(&self) -> bool {
         matches!(self.backing, StoreBacking::Mmap(_))
+    }
+
+    pub fn mark_mmap_delete_on_drop(&self) {
+        if let StoreBacking::Mmap(m) = &self.backing {
+            m.mark_delete_on_drop();
+        }
     }
 
     #[inline]
@@ -503,21 +509,236 @@ pub fn detect_fixed_drives() -> Vec<String> {
     }
 }
 
+/// Minimum interval between disk compactions when user-facing folders change.
+pub const USER_FLUSH_INTERVAL: Duration = Duration::from_secs(45);
+/// Minimum interval between disk compactions when only noisy OS/AppData/build folders change.
+pub const NOISY_FLUSH_INTERVAL: Duration = Duration::from_secs(600);
+/// Initial retry backoff after a snapshot write failure (e.g. low disk space or previous snapshot still mapped).
+pub const INITIAL_FLUSH_BACKOFF: Duration = Duration::from_secs(120);
+/// Maximum retry backoff between failed snapshot writes.
+pub const MAX_FLUSH_BACKOFF: Duration = Duration::from_secs(600);
+/// Safety bound on in-memory coalesced delta entries.
+pub const MAX_PENDING_DELTAS: usize = 10_000;
+
+pub fn is_path_under_dir(path_lower: &str, dir_lower: &str) -> bool {
+    let dir = dir_lower.trim_end_matches(['\\', '/']);
+    if dir.is_empty() {
+        return false;
+    }
+    if path_lower == dir {
+        return true;
+    }
+    path_lower
+        .strip_prefix(dir)
+        .is_some_and(|rest| rest.starts_with('\\') || rest.starts_with('/'))
+}
+
+pub fn is_ignored_internal_or_system_path(
+    path_lower: &str,
+    own_cache_lower: &str,
+    own_config_lower: &str,
+) -> bool {
+    is_path_under_dir(path_lower, own_cache_lower)
+        || is_path_under_dir(path_lower, own_config_lower)
+        || path_lower.contains("\\$recycle.bin\\")
+        || path_lower.ends_with("\\$recycle.bin")
+        || path_lower.contains("\\system volume information\\")
+        || path_lower.ends_with("\\system volume information")
+        || path_lower.ends_with("\\pagefile.sys")
+        || path_lower.ends_with("\\hiberfil.sys")
+        || path_lower.ends_with("\\swapfile.sys")
+}
+
+pub fn is_noisy_background_path(path_lower: &str) -> bool {
+    let p = path_lower;
+    p.contains("\\appdata\\")
+        || p.ends_with("\\appdata")
+        || p.contains("\\windows\\")
+        || p.ends_with("\\windows")
+        || p.contains("\\programdata\\")
+        || p.ends_with("\\programdata")
+        || p.contains("\\temp\\")
+        || p.ends_with("\\temp")
+        || p.contains("\\tmp\\")
+        || p.ends_with("\\tmp")
+        || p.contains("\\.git\\")
+        || p.contains("\\node_modules\\")
+        || p.contains("\\target\\")
+        || p.contains("\\__pycache__\\")
+        || p.contains("\\cache\\")
+}
+
+#[derive(Default)]
+pub struct DeltaBatch {
+    creates: HashMap<(String, String), (String, String, u64, i64, bool)>,
+    removes: HashMap<(String, String), (String, String)>,
+    has_user_priority: bool,
+}
+
+impl DeltaBatch {
+    pub fn record_create(&mut self, dir: String, name: String, size: u64, modified: i64, is_dir: bool) {
+        if name.is_empty() {
+            return;
+        }
+        let dir_lower = dir.to_ascii_lowercase();
+        let key = (dir_lower.clone(), name.to_ascii_lowercase());
+        self.removes.remove(&key);
+        if !is_noisy_background_path(&dir_lower) {
+            self.has_user_priority = true;
+        }
+        if self.creates.len() < MAX_PENDING_DELTAS || self.creates.contains_key(&key) {
+            self.creates.insert(key, (dir, name, size, modified, is_dir));
+        }
+    }
+
+    pub fn record_remove(&mut self, dir: String, name: String) {
+        if name.is_empty() {
+            return;
+        }
+        let dir_lower = dir.to_ascii_lowercase();
+        let key = (dir_lower.clone(), name.to_ascii_lowercase());
+        self.creates.remove(&key);
+        if !is_noisy_background_path(&dir_lower) {
+            self.has_user_priority = true;
+        }
+        if self.removes.len() < MAX_PENDING_DELTAS || self.removes.contains_key(&key) {
+            self.removes.insert(key, (dir, name));
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.creates.is_empty() && self.removes.is_empty()
+    }
+
+    pub fn ready_to_flush(&self, elapsed: Duration, backoff: Duration) -> bool {
+        if self.is_empty() {
+            return false;
+        }
+        let base_interval = if self.has_user_priority {
+            USER_FLUSH_INTERVAL
+        } else {
+            NOISY_FLUSH_INTERVAL
+        };
+        elapsed >= base_interval.max(backoff)
+    }
+
+    pub fn snapshot_vecs(&self) -> (Vec<(String, String, u64, i64, bool)>, Vec<(String, String)>) {
+        (
+            self.creates.values().cloned().collect(),
+            self.removes.values().cloned().collect(),
+        )
+    }
+
+    pub fn clear(&mut self) {
+        self.creates.clear();
+        self.removes.clear();
+        self.has_user_priority = false;
+    }
+}
+
+fn next_backoff(current: Duration) -> Duration {
+    if current.is_zero() {
+        INITIAL_FLUSH_BACKOFF
+    } else {
+        current.saturating_mul(2).min(MAX_FLUSH_BACKOFF)
+    }
+}
+
+pub fn flush_delta_to_mmap(
+    current_store: &mut Arc<IndexStore>,
+    batch: &mut DeltaBatch,
+    mode: IndexMode,
+    drives: &[String],
+    status_text: String,
+    tx: &IndexUpdateSender,
+    flush_backoff: &mut Duration,
+) {
+    let (creates, removes) = batch.snapshot_vecs();
+    if let StoreBacking::Mmap(ref base_mm) = current_store.backing {
+        match mmap::apply_delta_streaming(base_mm, &creates, &removes) {
+            Ok(Some(new_path)) => {
+                if let Some(next_mm) = mmap::MmapStore::load(&new_path) {
+                    base_mm.mark_delete_on_drop();
+                    let next_store = IndexStore::from_mmap(Arc::new(next_mm));
+                    let counts = compute_kind_counts(next_store.entries());
+                    *current_store = Arc::new(next_store);
+                    let _ = tx.send(IndexUpdate {
+                        store: current_store.clone(),
+                        mode,
+                        drives: drives.to_vec(),
+                        indexing: false,
+                        status_text,
+                        kind_counts: counts,
+                    });
+                    mmap::prune_stale_cache_files(Some(&new_path));
+                    batch.clear();
+                    *flush_backoff = Duration::ZERO;
+                } else {
+                    let _ = std::fs::remove_file(&new_path);
+                    *flush_backoff = next_backoff(*flush_backoff);
+                }
+            }
+            Ok(None) => {
+                // No-op delta (e.g. transient temp files created & deleted before flush)
+                batch.clear();
+                *flush_backoff = Duration::ZERO;
+            }
+            Err(_) => {
+                *flush_backoff = next_backoff(*flush_backoff);
+            }
+        }
+    } else {
+        batch.clear();
+    }
+}
+
+/// Latest-only mailbox sender so unconsumed updates drop superseded `Arc<MmapStore>` immediately.
+#[derive(Clone, Default)]
+pub struct IndexUpdateSender {
+    slot: Arc<Mutex<Option<IndexUpdate>>>,
+}
+
+impl IndexUpdateSender {
+    pub fn send(&self, upd: IndexUpdate) -> Result<(), ()> {
+        if let Ok(mut guard) = self.slot.lock() {
+            *guard = Some(upd);
+            Ok(())
+        } else {
+            Err(())
+        }
+    }
+}
+
+/// Latest-only mailbox receiver polled by the UI thread.
+pub struct IndexUpdateReceiver {
+    slot: Arc<Mutex<Option<IndexUpdate>>>,
+}
+
+impl IndexUpdateReceiver {
+    pub fn try_recv(&self) -> Result<IndexUpdate, ()> {
+        if let Ok(mut guard) = self.slot.lock() {
+            guard.take().ok_or(())
+        } else {
+            Err(())
+        }
+    }
+}
+
 pub struct IndexController {
     cancel_flag: Arc<AtomicBool>,
     pub live_count: Arc<AtomicUsize>,
-    pub rx: Receiver<IndexUpdate>,
-    tx: Sender<IndexUpdate>,
+    pub rx: IndexUpdateReceiver,
+    tx: IndexUpdateSender,
 }
 
 impl IndexController {
     pub fn new() -> Self {
-        let (tx, rx) = crossbeam_channel::unbounded();
+        let slot = Arc::new(Mutex::new(None));
         Self {
             cancel_flag: Arc::new(AtomicBool::new(false)),
             live_count: Arc::new(AtomicUsize::new(0)),
-            rx,
-            tx,
+            rx: IndexUpdateReceiver { slot: slot.clone() },
+            tx: IndexUpdateSender { slot },
         }
     }
 
@@ -786,5 +1007,116 @@ impl IndexController {
                 }
             })
             .ok();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ignores_own_cache_and_config_dirs_to_prevent_self_loop() {
+        let cache = r"c:\users\moham\appdata\local\blinkfind\blinkfind\cache";
+        let config = r"c:\users\moham\appdata\roaming\blinkfind\blinkfind\config";
+
+        assert!(is_ignored_internal_or_system_path(
+            r"c:\users\moham\appdata\local\blinkfind\blinkfind\cache\index_v4_1798637849815.bin",
+            cache,
+            config
+        ));
+        assert!(is_ignored_internal_or_system_path(
+            r"c:\users\moham\appdata\local\blinkfind\blinkfind\cache\index_v4_1798638001144.bin.tmp",
+            cache,
+            config
+        ));
+        assert!(is_ignored_internal_or_system_path(
+            r"c:\users\moham\appdata\roaming\blinkfind\blinkfind\config\config.json",
+            cache,
+            config
+        ));
+        assert!(is_ignored_internal_or_system_path(
+            r"c:\$recycle.bin\s-1-5-21\file.dat",
+            cache,
+            config
+        ));
+        assert!(!is_ignored_internal_or_system_path(
+            r"c:\users\moham\downloads\report.pdf",
+            cache,
+            config
+        ));
+        // Sibling directory with matching prefix must NOT be falsely ignored
+        assert!(!is_ignored_internal_or_system_path(
+            r"c:\users\moham\appdata\local\blinkfind\blinkfind\cache_backup\notes.txt",
+            cache,
+            config
+        ));
+    }
+
+    #[test]
+    fn delta_batch_coalesces_and_throttles_noisy_vs_user_paths() {
+        let mut batch = DeltaBatch::default();
+        // Repeated creates for same noisy AppData path coalesce to 1 entry and use 10-minute interval
+        for i in 0..50 {
+            batch.record_create(
+                r"C:\Users\moham\AppData\Local\Browser\Cache".into(),
+                "data_0".into(),
+                i,
+                100,
+                false,
+            );
+        }
+        let (creates, removes) = batch.snapshot_vecs();
+        assert_eq!(creates.len(), 1);
+        assert!(removes.is_empty());
+        assert!(!batch.ready_to_flush(USER_FLUSH_INTERVAL, Duration::ZERO));
+        assert!(batch.ready_to_flush(NOISY_FLUSH_INTERVAL, Duration::ZERO));
+
+        // Adding a user folder file escalates to USER_FLUSH_INTERVAL (45s), still respecting backoff
+        batch.record_create(
+            r"C:\Users\moham\Downloads".into(),
+            "invoice.pdf".into(),
+            1234,
+            200,
+            false,
+        );
+        assert!(!batch.ready_to_flush(Duration::from_secs(44), Duration::ZERO));
+        assert!(batch.ready_to_flush(USER_FLUSH_INTERVAL, Duration::ZERO));
+        assert!(!batch.ready_to_flush(USER_FLUSH_INTERVAL, INITIAL_FLUSH_BACKOFF));
+        assert!(batch.ready_to_flush(INITIAL_FLUSH_BACKOFF, INITIAL_FLUSH_BACKOFF));
+    }
+
+    #[test]
+    fn latest_only_mailbox_drops_superseded_update_immediately() {
+        let ctrl = IndexController::new();
+        let first_store = Arc::new(IndexStore::default());
+        let weak_first = Arc::downgrade(&first_store);
+
+        let _ = ctrl.tx.send(IndexUpdate {
+            store: first_store,
+            mode: IndexMode::Cached,
+            drives: vec![],
+            indexing: false,
+            status_text: "first".into(),
+            kind_counts: [0; FileKind::COUNT],
+        });
+        assert!(weak_first.upgrade().is_some());
+
+        // Sending a second update before UI polls must drop the first store immediately
+        let second_store = Arc::new(IndexStore::default());
+        let _ = ctrl.tx.send(IndexUpdate {
+            store: second_store,
+            mode: IndexMode::Cached,
+            drives: vec![],
+            indexing: false,
+            status_text: "second".into(),
+            kind_counts: [0; FileKind::COUNT],
+        });
+        assert!(
+            weak_first.upgrade().is_none(),
+            "superseded unread IndexUpdate must drop its Arc<IndexStore> immediately"
+        );
+        let received = ctrl.rx.try_recv().expect("latest update should be present");
+        assert_eq!(received.status_text, "second");
+        assert!(ctrl.rx.try_recv().is_err());
     }
 }

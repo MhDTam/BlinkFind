@@ -1,5 +1,7 @@
-use crate::index::{compute_kind_counts, IndexMode, IndexStore, IndexUpdate};
-use crossbeam_channel::Sender;
+use crate::index::{
+    flush_delta_to_mmap, is_ignored_internal_or_system_path, DeltaBatch, IndexMode, IndexStore,
+    IndexUpdateSender,
+};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -15,7 +17,7 @@ pub fn try_run_usn_watcher(
     cancel: Arc<AtomicBool>,
     initial_store: Arc<IndexStore>,
     mode: IndexMode,
-    tx: Sender<IndexUpdate>,
+    tx: IndexUpdateSender,
 ) -> bool {
     use std::ffi::OsString;
     use std::os::windows::ffi::OsStringExt;
@@ -143,11 +145,17 @@ pub fn try_run_usn_watcher(
     }
 
     let excl_lower: Vec<String> = exclusions.iter().map(|s| s.to_lowercase()).collect();
+    let own_cache_lower = crate::config::AppConfig::cache_dir()
+        .to_string_lossy()
+        .to_lowercase();
+    let own_config_lower = crate::config::AppConfig::config_dir()
+        .to_string_lossy()
+        .to_lowercase();
     let mut current_store = initial_store;
-    let mut delta_creates: Vec<(String, String, u64, i64, bool)> = Vec::new();
-    let mut delta_removes: Vec<(String, String)> = Vec::new();
+    let mut delta_batch = DeltaBatch::default();
     let mut buf = vec![0u8; 64 * 1024];
     let mut last_flush = Instant::now();
+    let mut flush_backoff = Duration::ZERO;
 
     let reason_mask = USN_REASON_FILE_CREATE
         | USN_REASON_FILE_DELETE
@@ -209,7 +217,12 @@ pub fn try_run_usn_watcher(
                                 format!("{}\\{}", parent_dir, name)
                             };
                             let lower_full = full_path.to_lowercase();
-                            if !excl_lower.iter().any(|ex| lower_full.contains(ex)) {
+                            if !is_ignored_internal_or_system_path(
+                                &lower_full,
+                                &own_cache_lower,
+                                &own_config_lower,
+                            ) && !excl_lower.iter().any(|ex| lower_full.contains(ex))
+                            {
                                 let is_dir =
                                     (rec.FileAttributes & FILE_ATTRIBUTE_DIRECTORY.0) != 0;
                                 let unix_ts = ((rec.TimeStamp / 10_000_000) - 11_644_473_600).max(0);
@@ -217,7 +230,7 @@ pub fn try_run_usn_watcher(
                                 if (rec.Reason & (USN_REASON_FILE_DELETE | USN_REASON_RENAME_OLD_NAME))
                                     != 0
                                 {
-                                    delta_removes.push((parent_dir, name));
+                                    delta_batch.record_remove(parent_dir, name);
                                 } else if (rec.Reason
                                     & (USN_REASON_FILE_CREATE | USN_REASON_RENAME_NEW_NAME))
                                     != 0
@@ -229,7 +242,9 @@ pub fn try_run_usn_watcher(
                                             .map(|m| m.len())
                                             .unwrap_or(0)
                                     };
-                                    delta_creates.push((parent_dir, name, real_size, unix_ts, is_dir));
+                                    delta_batch.record_create(
+                                        parent_dir, name, real_size, unix_ts, is_dir,
+                                    );
                                 }
                             }
                         }
@@ -239,31 +254,17 @@ pub fn try_run_usn_watcher(
             }
         }
 
-        if (!delta_creates.is_empty() || !delta_removes.is_empty())
-            && last_flush.elapsed() >= Duration::from_secs(15)
-        {
-            let creates = std::mem::take(&mut delta_creates);
-            let removes = std::mem::take(&mut delta_removes);
+        if delta_batch.ready_to_flush(last_flush.elapsed(), flush_backoff) {
             last_flush = Instant::now();
-            if let crate::index::StoreBacking::Mmap(ref base_mm) = current_store.backing {
-                if let Ok(new_path) =
-                    crate::index::mmap::apply_delta_streaming(base_mm, &creates, &removes)
-                {
-                    if let Some(next_mm) = crate::index::mmap::MmapStore::load(&new_path) {
-                        let next_store = IndexStore::from_mmap(Arc::new(next_mm));
-                        let counts = compute_kind_counts(next_store.entries());
-                        current_store = Arc::new(next_store);
-                        let _ = tx.send(IndexUpdate {
-                            store: current_store.clone(),
-                            mode: IndexMode::NtfsMft,
-                            drives: drives.to_vec(),
-                            indexing: false,
-                            status_text: format!("USN Live • {}", mode.badge()),
-                            kind_counts: counts,
-                        });
-                    }
-                }
-            }
+            flush_delta_to_mmap(
+                &mut current_store,
+                &mut delta_batch,
+                IndexMode::NtfsMft,
+                drives,
+                format!("USN Live • {}", mode.badge()),
+                &tx,
+                &mut flush_backoff,
+            );
         }
 
         std::thread::sleep(Duration::from_millis(600));
@@ -284,7 +285,7 @@ pub fn try_run_usn_watcher(
     _cancel: Arc<AtomicBool>,
     _initial_store: Arc<IndexStore>,
     _mode: IndexMode,
-    _tx: Sender<IndexUpdate>,
+    _tx: IndexUpdateSender,
 ) -> bool {
     false
 }

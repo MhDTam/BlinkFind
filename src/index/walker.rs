@@ -1,5 +1,7 @@
-use crate::index::{compute_kind_counts, IndexMode, IndexStore, IndexUpdate};
-use crossbeam_channel::Sender;
+use crate::index::{
+    flush_delta_to_mmap, is_ignored_internal_or_system_path, DeltaBatch, IndexMode, IndexStore,
+    IndexUpdateSender,
+};
 use directories::UserDirs;
 use jwalk::WalkDir;
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
@@ -292,7 +294,7 @@ pub fn run_live_watcher(
     initial_store: Arc<IndexStore>,
     mode: IndexMode,
     drives: Vec<String>,
-    tx: Sender<IndexUpdate>,
+    tx: IndexUpdateSender,
 ) {
     let (ev_tx, ev_rx) = crossbeam_channel::unbounded();
     let Ok(mut watcher) = RecommendedWatcher::new(
@@ -334,12 +336,15 @@ pub fn run_live_watcher(
     let own_cache_lower = crate::config::AppConfig::cache_dir()
         .to_string_lossy()
         .to_lowercase();
+    let own_config_lower = crate::config::AppConfig::config_dir()
+        .to_string_lossy()
+        .to_lowercase();
 
     // ZERO-CLONE delta buffer (< 50 KB!): NEVER clones the 200 MB index into Private RAM!
     let mut current_store = initial_store;
-    let mut delta_creates: Vec<(String, String, u64, i64, bool)> = Vec::new();
-    let mut delta_removes: Vec<(String, String)> = Vec::new();
+    let mut delta_batch = DeltaBatch::default();
     let mut last_flush = Instant::now();
+    let mut flush_backoff = Duration::ZERO;
     // Coalesce noisy bursts (e.g. builds/logs writing the same file hundreds of times per second)
     let mut pending: HashMap<PathBuf, EventKind> = HashMap::new();
     let mut last_batch_apply = Instant::now();
@@ -375,7 +380,9 @@ pub fn run_live_watcher(
             for (path, kind) in batch {
                 let pstr = path.to_string_lossy();
                 let pl = pstr.to_lowercase();
-                if pl.starts_with(&own_cache_lower) || excl_lower.iter().any(|ex| pl.contains(ex)) {
+                if is_ignored_internal_or_system_path(&pl, &own_cache_lower, &own_config_lower)
+                    || excl_lower.iter().any(|ex| pl.contains(ex))
+                {
                     continue;
                 }
                 let Some(parent_str) = path.parent().map(|p| p.to_string_lossy()) else {
@@ -390,7 +397,7 @@ pub fn run_live_watcher(
 
                 match kind {
                     EventKind::Remove(_) => {
-                        delta_removes.push((parent_str.into_owned(), name_str.into_owned()));
+                        delta_batch.record_remove(parent_str.into_owned(), name_str.into_owned());
                     }
                     EventKind::Create(_) => {
                         let Ok(meta) = std::fs::metadata(&path) else {
@@ -404,44 +411,30 @@ pub fn run_live_watcher(
                             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                             .map(|d| d.as_secs() as i64)
                             .unwrap_or(0);
-                        delta_creates.push((
+                        delta_batch.record_create(
                             parent_str.into_owned(),
                             name_str.into_owned(),
                             sz,
                             ts,
                             is_dir,
-                        ));
+                        );
                     }
                     _ => {}
                 }
             }
         }
 
-        if (!delta_creates.is_empty() || !delta_removes.is_empty())
-            && last_flush.elapsed() >= Duration::from_secs(15)
-        {
-            let creates = std::mem::take(&mut delta_creates);
-            let removes = std::mem::take(&mut delta_removes);
+        if delta_batch.ready_to_flush(last_flush.elapsed(), flush_backoff) {
             last_flush = Instant::now();
-            if let crate::index::StoreBacking::Mmap(ref base_mm) = current_store.backing {
-                if let Ok(new_path) =
-                    crate::index::mmap::apply_delta_streaming(base_mm, &creates, &removes)
-                {
-                    if let Some(next_mm) = crate::index::mmap::MmapStore::load(&new_path) {
-                        let next_store = IndexStore::from_mmap(Arc::new(next_mm));
-                        let counts = compute_kind_counts(next_store.entries());
-                        current_store = Arc::new(next_store);
-                        let _ = tx.send(IndexUpdate {
-                            store: current_store.clone(),
-                            mode,
-                            drives: drives.clone(),
-                            indexing: false,
-                            status_text: format!("Live • {} mode", mode.badge()),
-                            kind_counts: counts,
-                        });
-                    }
-                }
-            }
+            flush_delta_to_mmap(
+                &mut current_store,
+                &mut delta_batch,
+                mode,
+                &drives,
+                format!("Live • {} mode", mode.badge()),
+                &tx,
+                &mut flush_backoff,
+            );
         }
     }
 }
